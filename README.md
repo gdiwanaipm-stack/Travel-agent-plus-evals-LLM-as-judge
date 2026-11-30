@@ -140,6 +140,65 @@ How each threshold behaved in the v3 baseline (22 cases) and the re-run of the 7
 
 Details per case are in the [rubric](docs/rubric-v3.html) and the [failure modes](docs/failure-modes.md).
 
+## Artifacts and traces
+
+The project produces three kinds of records, and each feeds the next: the agent writes **traces** as it runs, the harness writes **eval results** for every run, and the **docs** in `docs/` are written from both. Traces and results stay local (they're gitignored, since they hold full conversations); the docs are committed.
+
+```mermaid
+flowchart LR
+    A["Agent turn"] -->|writes| T[("traces/&lt;session&gt;.jsonl")]
+    H["Eval run"] -->|writes| R[("evals/results/&lt;run&gt;/<br/>results.jsonl · summary.json · report.md")]
+    T --> M["metrics.py<br/>pick rate, override rate,<br/>completion, 70% stops"]
+    T --> F["docs/failure-modes.md<br/>evidence for modes 10, 14"]
+    R --> F
+    R --> RG["--regrade: re-judge saved<br/>transcripts without the agent"]
+    R --> BL["--baseline: compare runs"]
+    R --> RB["docs/rubric-v3.html<br/>baseline and re-run tables"]
+    F --> X["Fixes"] --> H
+```
+
+### Traces
+
+Every agent turn appends events to `traces/<session_id>.jsonl`, one JSON object per line with a timestamp and session id. Any agent that writes this schema can be measured; `metrics.py` never imports the agent.
+
+| Event | Written when | Key fields |
+| --- | --- | --- |
+| `input` | A user message arrives | turn, text, model |
+| `clarification` | The agent asks for missing details instead of planning | missing (travelers, trip_length, departure_city) |
+| `clarification_exhausted` | A detail was already asked twice, so the agent plans anyway | fields |
+| `self_check` | After a plan, before and after any revision | coverage, preferences met, price_contradictions, over_budget |
+| `stopped_below_threshold` | The plan still meets under 70% after revising | coverage, unmet preferences |
+| `total_check` / `total_check_skipped` | A total didn't match its parts, or couldn't be checked (€, per-person) | mismatches, fixed_in_code, lines |
+| `cut_off` | The plan hit its output limit | output_tokens |
+| `output` | The reply is sent | text, tool calls (searches and result URLs), token usage, model that served it, options |
+| `selection` | The user says which option they'd pick | choice (1–3 or none), top_pick |
+
+How the traces were used in this project:
+- **Online metrics.** `python evals/metrics.py traces/` reports task completion, pick rate, top-pick acceptance, override rate, mean self-check coverage, 70% stops and searches per turn. The Spain trip's "Option 1" choice was logged as a `selection` event.
+- **Cost.** Token usage on `output` events gave the agent cost of each run ($0.73 per case in the baseline, $1.30 in the re-run).
+- **Finding failures.** Failure mode 14 came from reading `self_check` events: the helper model listed gaps the plan had already explained, and each one triggered a revision. A missing `cut_off` event was how mode 10 went unnoticed.
+- **Confirming fixes.** After the fixes, the traces showed 0 `cut_off` events, 0 `clarification_exhausted` events, and 1 `total_check_skipped` line across 22 cases.
+
+### Eval results
+
+Each run of `run_evals.py` writes a timestamped folder under `evals/results/`:
+- **`results.jsonl`:** one record per case with the full transcript, the code checks, the judge's combined verdict with each of the 3 votes, audit findings, token usage and the pass/fail reasons.
+- **`summary.json`:** pass rate, mean coverage, failure counts and the rubric version.
+- **`report.md`:** a readable report with at-risk cases flagged.
+
+These results let the eval change without re-running the agent. `--regrade results.jsonl` re-judges saved transcripts under the current rubric, which is how the Opus 5 vs Sonnet 5.5 judge comparison was run on the same 6 transcripts for about $3.50 in judge calls. `--baseline summary.json` compares a new run against an earlier one.
+
+### Docs
+
+The documents in `docs/` were written during the project from the traces and results above. They started as shared documents and a web page in Claude, and are kept here as Markdown and HTML.
+
+| Document | Built from | Used for |
+| --- | --- | --- |
+| [Failure modes](docs/failure-modes.md) | Transcripts and judge verdicts in `results.jsonl`, `self_check` and `cut_off` trace events, code review | Tracking each defect from evidence to fix to verified status, with a revision log tied to commits |
+| [Rubric v3](docs/rubric-v3.html) | `criteria.json`, the judge comparison re-grades, the baseline and re-run `summary.json` and `results.jsonl` | The reference for how a case is graded, which model does what and why, and what each revision changed |
+| [Thresholds and tradeoffs](docs/thresholds-and-tradeoffs.md) | The constants in `travel_agent.py`, `judge.py` and `criteria.json`, plus run results | Seeing every limit in one place, and what each design choice gives up |
+| [Spain family itinerary](docs/spain-family-itinerary.md) | One agent conversation (its trace and the plan it returned) | An example of real output, turned into a readable itinerary |
+
 ## Repository layout
 
 ```

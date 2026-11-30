@@ -94,3 +94,57 @@ def test_selection_logs_picked_option_and_reason(tmp_path):
     agent.record_selection(1)
     event = json.loads(agent.trace_path.read_text(encoding="utf-8").splitlines()[-1])
     assert event["reason"] is None
+
+
+
+def _resp(stop, blocks):
+    from types import SimpleNamespace
+    return SimpleNamespace(stop_reason=stop, content=blocks, model="claude-opus-5-5",
+                           usage=SimpleNamespace(input_tokens=5, output_tokens=5))
+
+
+def test_memory_tool_calls_run_and_persist_per_user(tmp_path):
+    from types import SimpleNamespace
+    from travel_agent import TravelAgent
+    agent = TravelAgent(trace_dir=tmp_path, memory_dir=tmp_path / "mem", user_id="gd", web_search=False)
+    call = SimpleNamespace(type="tool_use", name="memory", id="tu1",
+                           input={"command": "create", "path": "/memories/profile.md", "file_text": "Home: Seattle\n"})
+    replies = iter([_resp("tool_use", [call]), _resp("end_turn", [SimpleNamespace(type="text", text="Saved.")])])
+    sent = []
+    agent._create = lambda messages, **kw: (sent.append(messages), next(replies))[1]
+    text, *_ = agent._generate([{"role": "user", "content": "I fly from Seattle"}])
+    assert text == "Saved."
+    assert (tmp_path / "mem" / "gd" / "memories" / "profile.md").read_text(encoding="utf-8") == "Home: Seattle\n"
+    assert sent[1][-1]["content"][0]["tool_use_id"] == "tu1"  # result returned to the model
+    assert agent.has_memories()
+    other = TravelAgent(trace_dir=tmp_path, memory_dir=tmp_path / "mem", user_id="someone-else")
+    assert not other.has_memories()  # one traveler never sees another's files
+    trace = agent.trace_path.read_text(encoding="utf-8")
+    assert '"memory"' in trace and "Seattle" not in trace  # actions are traced, contents are not
+    agent.forget()
+    assert not agent.has_memories()
+
+
+def test_memory_errors_go_back_to_the_model(tmp_path):
+    from types import SimpleNamespace
+    from travel_agent import TravelAgent
+    agent = TravelAgent(trace_dir=tmp_path, memory_dir=tmp_path / "mem", user_id="gd")
+    bad = SimpleNamespace(type="tool_use", name="memory", id="tu2", input={"command": "view", "path": "/etc/passwd"})
+    result = agent._run_memory(bad)
+    assert result["is_error"] and result["tool_use_id"] == "tu2"
+
+
+def test_memory_off_without_user_and_rules_only_when_on(tmp_path):
+    from travel_agent import TravelAgent, system_prompt, _safe_user_id
+    assert TravelAgent(trace_dir=tmp_path).memory is None
+    assert "/memories" not in system_prompt() and "/memories" in system_prompt(memory=True)
+    assert _safe_user_id("../../etc") == "etc"
+
+
+def test_selection_is_remembered(tmp_path):
+    from travel_agent import TravelAgent
+    agent = TravelAgent(trace_dir=tmp_path, memory_dir=tmp_path / "mem", user_id="gd")
+    agent.last_options = ["Option 1 \u2014 Top pick: Madrid + Barcelona", "Option 2: Barcelona base"]
+    agent.record_selection(2, "less packing")
+    picks = (tmp_path / "mem" / "gd" / "memories" / "picks.md").read_text(encoding="utf-8")
+    assert "Option 2: Barcelona base" in picks and "less packing" in picks

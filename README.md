@@ -207,6 +207,7 @@ Every agent turn appends events to `traces/<session_id>.jsonl`, one JSON object 
 | `cut_off` | The plan hit its output limit | output_tokens |
 | `output` | The reply is sent | text, tool calls (searches and result URLs), token usage, model that served it, options |
 | `selection` | The user says which option they'd pick | choice (1–3 or none), top_pick, picked_option, and a one-line reason when the top pick was passed over |
+| `memory` / `memory_forgotten` | Claude reads or writes a traveler's memory, or the traveler says "forget me" (only with `--user`) | command (view, create, str_replace, insert, delete, rename), path, error. File contents are never traced. |
 
 How the traces were used in this project:
 - **Online metrics.** `python evals/metrics.py traces/` reports task completion, pick rate, top-pick acceptance, override rate, mean self-check coverage, 70% stops and searches per turn. It also groups the reasons travelers give for passing over the top pick by theme (cost, dates or season, pace, kids, place, food or wine, activities); a dominant theme shows what to fix in the top-pick logic. The Spain trip's "Option 1" choice was logged as a `selection` event.
@@ -239,7 +240,7 @@ The documents in `docs/` were written during the project from the traces and res
 ```
 agent/
   travel_agent.py       the agent: clarify, plan, self-check, totals check, traces every turn
-  test_totals.py        offline tests for the totals check, clarify limits, cut-off handling
+  test_totals.py        offline tests: totals check, clarify limits, cut-off handling, memory
 evals/
   criteria.json         pass/fail rules, thresholds, model roles (rubric v3)
   cases.jsonl           core two-turn cases
@@ -264,10 +265,41 @@ export ANTHROPIC_API_KEY=your-key       # or `ant auth login`
 ## Use the agent
 
 ```bash
-python agent/travel_agent.py
+python agent/travel_agent.py                 # no memory between sessions
+python agent/travel_agent.py --user gayatri  # remembers this traveler between sessions
 ```
 
 After each plan it asks which option you'd pick. If you choose anything other than the top pick (or none), it asks for a one-line reason, which you can skip. These answers feed the pick-rate, override-rate and override-reason metrics. Traces go to `traces/<session>.jsonl`.
+
+## Memory between sessions
+
+With `--user <id>`, the agent remembers a traveler from one session to the next using Claude's [memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool) (`memory_20250818`). Claude reads and writes its own notes; the agent's code carries out each file operation and keeps it inside that traveler's folder.
+
+```mermaid
+flowchart LR
+    S1["Session 1<br/>Lisbon trip"] -->|"Claude writes"| M[("memory/&lt;user&gt;/memories/<br/>profile.md · trips.md · picks.md")]
+    M -->|"Claude reads at the start"| S2["Session 2<br/>'Plan 4 days in Rome'"]
+    S2 --> Q["'Last time you flew from Seattle<br/>with 2 adults and your son.<br/>Same this time?'"]
+```
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `profile.md` | Claude | Home airport, usual party (children by birth year, so ages stay right), budget style, interests, diet and accessibility needs |
+| `trips.md` | Claude | One line per trip planned: destination, month and year, party, length, the option picked |
+| `picks.md` | The agent's code | Each option the traveler chose and their one-line reason |
+
+Rules Claude follows:
+- **Reads memory first** in every conversation.
+- **Saves only what the traveler said.** Never payment details, passport or ID numbers, or contact details.
+- **Confirms before using a remembered fact.** Memory changes the question ("Same group and departure city as last time?"), never the need to ask. This keeps the agent's rule against assuming party size, dates or departure city.
+- **What the traveler says now wins** over what's remembered, and the file is updated.
+- **"Forget me" erases everything.** Type it in the CLI, or ask Claude in conversation.
+
+Each traveler gets their own folder, `memory/<user_id>/memories/`, and a traveler ID can only contain letters, digits, dashes and underscores, so one traveler can't reach another's files. Paths outside `/memories` are refused. Memory is off without `--user`, so eval runs stay isolated. The `memory/` folder is gitignored.
+
+**Tested live with two sessions:** session 1 (Lisbon in April, 2 adults and a 10-year-old from Seattle) saved the profile and the trip. In session 2, asked only "Plan a 4-day trip to Rome in October," Claude read its notes and opened with: "Last time you flew from Seattle (SEA) with 2 adults and your son, who's 10 now. Is it the same group and departure city this time?"
+
+**Limits:** memory is stored as plain files on the machine running the agent, with no encryption or login. Children's ages and accessibility needs are personal data, so a shared deployment would need real accounts, access control and a retention policy. The evals don't grade memory yet; two-session cases (returning traveler, changed home city, "forget me", no leaks between travelers) are the next step.
 
 ## Run the evals
 
@@ -293,6 +325,7 @@ An HTTP target takes `POST {"session_id", "message"}` and returns `{"reply"}`.
 | `TRAVEL_EVAL_JUDGE_SAMPLES` | `3` |
 | `TRAVEL_EVAL_VENUE_SEARCHES` | `5` (0 turns the venue audit off) |
 | `TRAVEL_AGENT_TRACE_DIR` | `./traces` |
+| `TRAVEL_AGENT_MEMORY_DIR` | `./memory` (used only with `--user`) |
 
 ## Average token cost per run
 

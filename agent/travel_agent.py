@@ -12,15 +12,22 @@ Usage:
     python agent/travel_agent.py
 """
 
+import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import anthropic
+
+try:  # exported from anthropic.lib.tools in newer SDKs
+    from anthropic.lib.tools import BetaLocalFilesystemMemoryTool
+except ImportError:  # anthropic 0.89 ships it in a private module
+    from anthropic.lib.tools._beta_builtin_memory_tool import BetaLocalFilesystemMemoryTool
 
 
 def _load_dotenv() -> None:
@@ -39,6 +46,9 @@ MODEL = os.environ.get("TRAVEL_AGENT_MODEL", "claude-opus-5-5")  # writes the pl
 # Short classification calls (missing-details check, preference self-check) run on a cheaper model.
 HELPER_MODEL = os.environ.get("TRAVEL_AGENT_HELPER_MODEL", "claude-sonnet-5-5")
 TRACE_DIR = Path(os.environ.get("TRAVEL_AGENT_TRACE_DIR", Path(__file__).resolve().parent.parent / "traces"))
+# One memory directory per traveler (memory/<user_id>/memories/), so one traveler never sees another's files.
+MEMORY_DIR = Path(os.environ.get("TRAVEL_AGENT_MEMORY_DIR", Path(__file__).resolve().parent.parent / "memory"))
+MAX_TOOL_ROUNDS = 12  # server pauses plus memory tool calls in one turn
 MAX_PAUSE_CONTINUATIONS = 5
 PLAN_MAX_TOKENS = 64000  # 16k cut a Thailand plan off mid Option 2; streamed, so the SDK allows this much
 CUT_OFF_NOTE = "\n\n*This reply hit its length limit and may be cut off. Ask me to continue and I'll finish it.*"
@@ -78,10 +88,20 @@ Rules:
 - Compute every total from its line items; never estimate a total separately. In any cost table, the Total row must equal the sum of the rows above it, and a claim like "within budget" must hold for the high end of the range.
 - Keep it tight. Use specific names, not filler."""
 
-def system_prompt(today: str | None = None) -> str:
-    """SYSTEM_PROMPT plus today's date, so 'May or June' resolves to the right year and past events aren't pitched."""
+MEMORY_RULES = """Memory: you have a memory tool with a /memories directory that belongs to this one traveler and persists between conversations.
+- At the start of a conversation, view /memories before replying.
+- Keep two files. /memories/profile.md: home airport or city, usual party (adults, and children with their birth year rather than age), budget style, interests, diet and accessibility needs. /memories/trips.md: one line per trip planned (destination, month and year, party, length, the option they picked if known).
+- Save only what the traveler said. Update profile.md when they state or change a fact; add the trip to trips.md after you deliver a plan. Never store payment details, passport or ID numbers, contact details, or anything about other people beyond the party's ages and needs.
+- A remembered fact is not confirmed for this trip. Before planning, confirm remembered details in one line ("Last time you flew from Seattle with your family of 3. Same this time?"). Once the traveler confirms in this conversation, treat the fact as given.
+- If a remembered fact conflicts with what the traveler says now, what they say now wins; update the file.
+- If the traveler asks you to forget them, delete everything under /memories and confirm that you did."""
+
+
+def system_prompt(today: str | None = None, memory: bool = False) -> str:
+    """SYSTEM_PROMPT plus today's date, so 'May or June' resolves to the right year and past events aren't pitched,
+    plus the memory rules when this traveler has memory turned on."""
     today = today or datetime.now().strftime("%A, %B %d, %Y")
-    return f"{SYSTEM_PROMPT}\n\nToday's date: {today}."
+    return f"{SYSTEM_PROMPT}\n\n{MEMORY_RULES if memory else ''}\n\nToday's date: {today}.".replace("\n\n\n\n", "\n\n")
 
 
 ESSENTIALS_SCHEMA = {
@@ -229,6 +249,14 @@ def fix_totals(text: str, mismatches: list[dict]) -> str:
     return text
 
 
+def _safe_user_id(user_id: str) -> str:
+    """Directory-safe traveler id: letters, digits, dash and underscore only."""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", user_id)[:64]
+    if not cleaned:
+        raise ValueError("user_id needs at least one letter or digit")
+    return cleaned
+
+
 def _tool_calls_of(content) -> list[dict]:
     calls = []
     for b in content:
@@ -246,8 +274,12 @@ class TravelAgent:
     """Multi-turn travel planner. One instance is one conversation/session."""
 
     def __init__(self, model: str = MODEL, trace_dir: Path = TRACE_DIR, web_search: bool = True,
-                 self_check: bool = True, helper_model: str = HELPER_MODEL):
+                 self_check: bool = True, helper_model: str = HELPER_MODEL, user_id: str | None = None,
+                 memory_dir: Path = MEMORY_DIR):
         self.client = anthropic.Anthropic()
+        # Memory is off unless a traveler is identified; eval sessions stay isolated by default.
+        self.user_id = _safe_user_id(user_id) if user_id else None
+        self.memory = BetaLocalFilesystemMemoryTool(base_path=str(memory_dir / self.user_id)) if self.user_id else None
         self.model = model
         self.helper_model = helper_model
         self.web_search = web_search
@@ -258,6 +290,31 @@ class TravelAgent:
         self.asked: dict[str, int] = {}  # times each essential has been asked for
         trace_dir.mkdir(parents=True, exist_ok=True)
         self.trace_path = trace_dir / f"{self.session_id}.jsonl"
+
+    # ---- memory --------------------------------------------------------
+    def _memory_root(self) -> Path | None:
+        return Path(self.memory.memory_root) if self.memory else None
+
+    def has_memories(self) -> bool:
+        root = self._memory_root()
+        return bool(root and root.exists() and any(f.is_file() for f in root.rglob("*")))
+
+    def forget(self) -> None:
+        """Erase everything remembered about this traveler."""
+        root = self._memory_root()
+        if root and root.exists():
+            shutil.rmtree(root)
+        self._trace("memory_forgotten", user_id=self.user_id)
+
+    def _run_memory(self, block) -> dict:
+        """Execute one memory tool call; returns the tool_result block. Contents are never traced, only the action."""
+        try:
+            result, is_error = self.memory.call(block.input), False
+        except Exception as e:  # ToolError for bad paths, missing files, etc.: hand it back to the model
+            result, is_error = f"Error: {e}", True
+        self._trace("memory", command=block.input.get("command"),
+                    path=block.input.get("path") or block.input.get("old_path"), error=is_error)
+        return {"type": "tool_result", "tool_use_id": block.id, "content": str(result), "is_error": is_error}
 
     # ---- tracing -------------------------------------------------------
     def _trace(self, event: str, **fields) -> None:
@@ -281,15 +338,19 @@ class TravelAgent:
         ) as stream:
             return stream.get_final_message()
 
-    def _generate(self, messages: list[dict]) -> tuple[str, list, list[dict], dict]:
-        """Run one assistant turn, resuming pause_turn. Returns (text, content, tool_calls, usage)."""
+    def _generate(self, messages: list[dict], extra_system: str = "") -> tuple[str, list, list[dict], dict]:
+        """Run one assistant turn, resuming pause_turn and answering memory tool calls.
+        Returns (text, content, tool_calls, usage)."""
         tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": 5}] if self.web_search else []
+        if self.memory:
+            tools.append(self.memory.to_dict())
+        system = system_prompt(memory=bool(self.memory)) + (f"\n\n{extra_system}" if extra_system else "")
         working = list(messages)
         content, calls = [], []
         usage = {"input_tokens": 0, "output_tokens": 0}
         cut_off = False
-        for _ in range(MAX_PAUSE_CONTINUATIONS + 1):
-            resp = self._create(working, system=system_prompt(), tools=tools)
+        for _ in range(MAX_TOOL_ROUNDS):
+            resp = self._create(working, system=system, tools=tools)
             if resp.stop_reason == "refusal":
                 raise RuntimeError(f"model refused: {resp.stop_details}")
             content.extend(resp.content)
@@ -297,6 +358,12 @@ class TravelAgent:
             usage["input_tokens"] += resp.usage.input_tokens
             usage["output_tokens"] += resp.usage.output_tokens
             usage["model"] = resp.model  # reflects a fallback model if one served the turn
+            memory_calls = [b for b in resp.content if b.type == "tool_use" and b.name == "memory"]
+            if resp.stop_reason == "tool_use" and memory_calls and self.memory:
+                calls.extend({"tool": "memory", "command": b.input.get("command")} for b in memory_calls)
+                working.append({"role": "assistant", "content": resp.content})
+                working.append({"role": "user", "content": [self._run_memory(b) for b in memory_calls]})
+                continue
             if resp.stop_reason != "pause_turn":
                 cut_off = resp.stop_reason == "max_tokens"
                 break
@@ -349,6 +416,22 @@ class TravelAgent:
         if exhausted:
             self._trace("clarification_exhausted", fields=exhausted)
         missing = [f for f in missing if f not in exhausted]
+        if missing and self.has_memories():
+            # The traveler has history: let the model check memory and ask them to confirm, in one line.
+            for f in missing:
+                self.asked[f] = self.asked.get(f, 0) + 1
+            labels = {"travelers": "number of travelers (and kids' ages)", "trip_length": "trip length or dates",
+                      "departure_city": "departure city"}
+            text, _, calls, usage = self._generate(self.messages, extra_system=(
+                "Not yet confirmed in this conversation: " + ", ".join(labels[f] for f in missing)
+                + ". Check /memories. Ask the traveler to confirm any remembered values and to give the rest. "
+                  "Ask only; don't plan yet. Keep it to two or three short lines."))
+            self.messages.append({"role": "assistant", "content": text})
+            self.last_options = []
+            self._trace("clarification", missing=missing, from_memory=True)
+            self._trace("output", turn=len(self.messages), text=text, tool_calls=calls, usage=usage,
+                        preference_coverage=None, options=[])
+            return text
         if missing:
             for f in missing:
                 self.asked[f] = self.asked.get(f, 0) + 1
@@ -389,7 +472,7 @@ class TravelAgent:
                                "concrete change that brings it under")
             if fixes:
                 revise = self.messages + [
-                    {"role": "assistant", "content": content},
+                    {"role": "assistant", "content": text},
                     {"role": "user", "content": "Revise your last reply to " + ", and ".join(fixes)
                      + ". Reply with the full revised answer only."},
                 ]
@@ -417,7 +500,7 @@ class TravelAgent:
             details = "; ".join(f"one line states {_fmt(m['stated'][0])}–{_fmt(m['stated'][1])[1:]} but its parts sum to "
                                 f"{_fmt(m['computed'][0])}–{_fmt(m['computed'][1])[1:]}" for m in mismatches)
             revise = self.messages + [
-                {"role": "assistant", "content": content},
+                {"role": "assistant", "content": text},
                 {"role": "user", "content": "Some Estimated total lines don't equal the sum of their parts: " + details
                  + ". Correct those totals, and any budget comparison or summary that depends on them. "
                    "Reply with the full corrected answer only."},
@@ -445,11 +528,22 @@ class TravelAgent:
         picked = self.last_options[choice - 1] if choice and choice <= len(self.last_options) else None
         self._trace("selection", choice=choice, top_pick=1, options=self.last_options,
                     picked_option=picked, reason=(reason or "").strip() or None)
+        if self.memory and choice is not None:
+            root = self._memory_root()
+            root.mkdir(parents=True, exist_ok=True)
+            line = f"- {datetime.now():%Y-%m-%d}: picked {picked}" + (f" (why: {reason.strip()})" if reason and reason.strip() else "")
+            with (root / "picks.md").open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
 
 
 def main() -> None:
-    agent = TravelAgent()
+    ap = argparse.ArgumentParser(description="Travel planner")
+    ap.add_argument("--user", help="traveler id; turns on memory between sessions for this traveler")
+    args = ap.parse_args()
+    agent = TravelAgent(user_id=args.user)
     print("Travel planner. Describe your trip (blank line to quit).")
+    if agent.memory:
+        print(f"Memory is on for '{agent.user_id}'. Type 'forget me' to erase what I remember about you.")
     print(f"Trace: {agent.trace_path}\n")
     while True:
         try:
@@ -458,6 +552,10 @@ def main() -> None:
             break
         if not msg:
             break
+        if agent.memory and msg.lower().strip(" .!") == "forget me":
+            agent.forget()
+            print("\nDone. I've erased everything I remembered about you.\n")
+            continue
         print("\nPlanning...\n")
         print(agent.send(msg) + "\n")
         if agent.last_options:

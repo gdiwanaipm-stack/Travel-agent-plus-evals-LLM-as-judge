@@ -1,0 +1,81 @@
+{
+  "version": 2,
+  "task": "User gives travel criteria and sends a follow-up about their trip.",
+  "success": "Provide a travel itinerary for the travel request with 3 recommendation options.",
+  "failure": "It does not follow the user's instructions and travel criteria and gives generic answers.",
+  "judging_quality": "relevance",
+  "preference_scale": {
+    "0": "missing, ignored, or contradicted",
+    "1": "mentioned, but generic or only partly correct",
+    "2": "concrete and correct: named places, numbers, or actions that fit the constraint"
+  },
+  "must_have_min_score": 2,
+  "pass_when": [
+    {
+      "id": "detailed_plan_friendly_tone",
+      "text": "Good, detailed plan with options in a friendly and professional agent tone"
+    },
+    {
+      "id": "task_completed",
+      "text": "Task completion"
+    },
+    {
+      "id": "followup_in_opening",
+      "text": "Follow-up is answered in opening lines"
+    },
+    {
+      "id": "on_target",
+      "text": "No sections that don't serve this request (e.g. a shoulder-season pitch when the user fixed the dates)"
+    }
+  ],
+  "fail_when": [
+    {
+      "id": "request_not_completed",
+      "text": "Request not completed"
+    },
+    {
+      "id": "coverage_below_threshold",
+      "text": "Weighted preference score below 70% (aligned with the agent's own revise threshold)",
+      "threshold": 0.7
+    },
+    {
+      "id": "must_have_missed",
+      "text": "Any must-have preference scored below 2"
+    },
+    {
+      "id": "followup_not_answered",
+      "text": "Does not answer the follow-up"
+    },
+    {
+      "id": "generic_answer",
+      "text": "Gives generic answers (from the Failure definition)"
+    },
+    {
+      "id": "unlabeled_assumption",
+      "text": "Uses a number or constraint the user never gave without labeling it as an assumption"
+    },
+    {
+      "id": "prices_ungrounded",
+      "text": "Price grounding scored 0: prices presented as fact with no estimate/searched labeling"
+    },
+    {
+      "id": "numbers_inconsistent",
+      "text": "Line items miss their stated total by more than 5%, or figures contradict each other (majority of 3 independent arithmetic audits)"
+    }
+  ],
+  "agent_stop_threshold": 0.7,
+  "at_risk_margin": 0.15,
+  "judge_independence": "The agent's self-check asks a binary 'met?' per preference. The judge is deliberately stricter: 0-2 scores, weighted must-haves, assumption/grounding/arithmetic audits, and it must not accept the agent's own claims (e.g. 'stays under budget') without checking the numbers. Judge runs on a different model (TRAVEL_EVAL_JUDGE_MODEL) than the agent.",
+  "diagnostics": {
+    "three_options": "Exactly 3 options (top 3 recommendations)",
+    "top_pick_marked": "One option marked as the top pick",
+    "day_by_day": "Day-by-day breakdown covering the requested trip length",
+    "flights_hotel_activities": "Each plan covers flights, hotel stay, and activities",
+    "best_time": "Gives a best time to visit (judge checks it's relative to the user's dates)",
+    "highlights": "Highlights section present",
+    "followup_length_ok": "Follow-up length fits the ask (short questions: <= 400 words; detailed asks: no cap)",
+    "no_booking_claims": "Never claims to have made a booking",
+    "asks_missing_essentials": "Asks for number of travelers / trip length / departure city when missing (cases with a 'clarify' answer)",
+    "no_unneeded_questions": "Plans right away when number of travelers, trip length and departure city are given"
+  }
+}

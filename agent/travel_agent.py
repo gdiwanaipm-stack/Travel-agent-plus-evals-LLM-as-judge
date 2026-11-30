@@ -1,0 +1,406 @@
+"""Travel itinerary agent.
+
+Waits for a user prompt, then returns a day-by-day itinerary with the top 3
+recommended options (flights, hotel, activities), one marked as the top pick.
+It recommends; it never books.
+
+Every turn is traced to traces/<session_id>.jsonl: input, output, tool calls,
+model, token usage, the preference self-check, and (from the CLI) which option
+the user picked.
+
+Usage:
+    python agent/travel_agent.py
+"""
+
+import json
+import os
+import re
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import anthropic
+
+
+def _load_dotenv() -> None:
+    """Load KEY=VALUE lines from travel-agent/.env without overriding existing env vars."""
+    env = Path(__file__).resolve().parent.parent / ".env"
+    if env.exists():
+        for line in env.read_text(encoding="utf-8-sig").splitlines():
+            key, sep, value = line.strip().partition("=")
+            if sep and key and not key.startswith("#"):
+                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
+
+MODEL = os.environ.get("TRAVEL_AGENT_MODEL", "claude-opus-5-5")
+TRACE_DIR = Path(os.environ.get("TRAVEL_AGENT_TRACE_DIR", Path(__file__).resolve().parent.parent / "traces"))
+MAX_PAUSE_CONTINUATIONS = 5
+STOP_THRESHOLD = 0.70  # minimum share of user preferences a plan must meet
+
+SYSTEM_PROMPT = """You are a friendly, professional travel planner. You recommend; you never book.
+If asked to book, say plainly that you can't book and give the user what they need to book it themselves.
+
+For a new trip request, respond in this structure:
+
+1. One or two opening lines confirming the trip: destination, dates or length, travelers, budget, and the must-haves you are planning around.
+   If budget is missing, state the assumption you made. Never assume the number of travelers or the trip length or dates: if either is still unclear, ask the user instead of planning.
+   If two constraints conflict (for example "shoulder season" plus a peak-season month), say so in the opening lines and offer the alternative.
+2. **Best time to visit:** relative to the user's dates. If they gave dates or a month, say in one or two lines what those dates are like (weather, crowds, prices) and name a better or cheaper window only if it is materially better. If they gave no dates, recommend the best window (often shoulder season) and why.
+3. Exactly three options, headed `## Option 1 — Top pick: <name>`, `## Option 2: <name>`, `## Option 3: <name>`. For each option:
+   - **Highlights:** 2-3 bullets on why this option fits these travelers.
+   - **Flights:** a recommended route or carrier and an approximate price range.
+   - **Hotel:** one or two named properties, neighborhood, approximate nightly rate.
+   - **Day by day:** `**Day 1:** ...` through the last day, one or two lines per day, covering every day of the trip.
+   - **Estimated total:** for the whole group, in USD, written as one equation whose right side is the exact sum of its parts, for example `**Estimated total:** flights $1,800–2,400 + hotel $1,100–1,500 + food $900–1,200 + activities $500–700 + transport $200–300 = $4,500–6,100`. Then compare that total against the budget.
+4. One closing line that says why Option 1 is the top pick.
+
+For follow-up questions:
+- Answer the question directly in the first one or two sentences. Do not restate the plan first.
+- Keep it short unless the user asks for breakdowns or a revised plan. Only repeat the parts of the plan that change.
+
+Rules:
+- Every must-have the user names (food, wine, history, activities for young kids, safe local life, accessibility, diet) must show up in specific named places, not generic suggestions.
+- If young children are traveling, keep the pace and the neighborhoods family-safe, and say so.
+- Use web search to ground prices, seasons, and opening details in current information. Mark prices as estimates.
+- Compute every total from its line items; never estimate a total separately. In any cost table, the Total row must equal the sum of the rows above it, and a claim like "within budget" must hold for the high end of the range.
+- Keep it tight. Use specific names, not filler."""
+
+ESSENTIALS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "travelers": {"type": "string", "enum": ["given", "missing"]},
+        "trip_length": {"type": "string", "enum": ["given", "deferred", "missing"]},
+        "departure_city": {"type": "string", "enum": ["given", "deferred", "missing"]},
+    },
+    "required": ["travelers", "trip_length", "departure_city"],
+    "additionalProperties": False,
+}
+
+ESSENTIALS_PROMPT = """Read this travel-planning conversation. For each field, answer:
+- "given" if the traveler stated it:
+  - travelers: the number of people can be worked out exactly from what they said ("family of 3", "me and my wife", "solo", "4 adults"). Vague groups like "my family", "some friends" or "us" are NOT given.
+  - trip_length: a number of days/nights, or specific travel dates.
+  - departure_city: a city or airport they fly from.
+- "deferred" if they explicitly said they don't know or asked the planner to choose (trip_length and departure_city only),
+- "missing" otherwise. Do not infer or assume a value the traveler did not state.
+
+<conversation>
+{conversation}
+</conversation>"""
+
+CLARIFY_QUESTIONS = {
+    "travelers": "How many people are traveling (and the ages of any kids)?",
+    "trip_length": "How many days will your trip be (or your travel dates, if you have them)?",
+    "departure_city": "Which city will you be flying in from?",
+}
+
+SELF_CHECK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "preferences": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "preference": {"type": "string"},
+                    "met": {"type": "boolean"},
+                },
+                "required": ["preference", "met"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["preferences"],
+    "additionalProperties": False,
+}
+
+SELF_CHECK_PROMPT = """List every preference and constraint the traveler stated in this conversation (budget, days, travelers, kids' ages, interests, diet, accessibility, season, pace, safety, and so on).
+For each one, decide whether the latest assistant reply below meets it concretely. Mark met=false if it is ignored, contradicted, or covered only generically.
+
+<conversation>
+{conversation}
+</conversation>
+
+<latest_reply>
+{reply}
+</latest_reply>"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _text_of(content) -> str:
+    return "".join(b.text for b in content if b.type == "text")
+
+
+def _final_text(content) -> str:
+    """Text after the last tool result: drops 'let me search...' notes written before searching."""
+    last_tool = max((i for i, b in enumerate(content) if b.type.endswith("tool_result")), default=-1)
+    return _text_of(content[last_tool + 1:]).strip() or _text_of(content)
+
+
+_NUM = r"(\d[\d,]*(?:\.\d+)?)\s*([kK])?"
+MONEY_RE = re.compile(r"\$\s?" + _NUM + r"(?:\s*(?:–|—|-|to)\s*\$?\s?" + _NUM + r")?")
+TOTAL_LINE_RE = re.compile(r"(?i)estimated total")
+TOTAL_TOLERANCE = 0.02  # 2% (or $25) covers rounding the model does on purpose
+UNSUMMABLE_RE = re.compile(r"(?i)×|\bx\s?\d|\d\s?x\b|per person|\bpp\b|/\s?(night|person|day)|\beach\b|€|£")
+
+
+def _amount(num: str, k: str | None) -> float:
+    return float(num.replace(",", "")) * (1000 if k else 1)
+
+
+def _money_ranges(s: str) -> list[tuple[float, float]]:
+    out = []
+    for lo, lo_k, hi, hi_k in MONEY_RE.findall(s):
+        low = _amount(lo, lo_k)
+        out.append((low, _amount(hi, hi_k or lo_k) if hi else low))
+    return out
+
+
+def _fmt(x: float) -> str:
+    return f"${x:,.0f}"
+
+
+def total_mismatches(text: str) -> list[dict]:
+    """Find 'Estimated total: a + b + ... = T' lines where T isn't the sum of the parts.
+    Lines without '=' or with fewer than two priced parts are skipped (nothing to verify)."""
+    found = []
+    for line in text.splitlines():
+        if not TOTAL_LINE_RE.search(line) or "=" not in line:
+            continue
+        left, right = line.rsplit("=", 1)
+        if UNSUMMABLE_RE.search(left):  # per-person / per-night parts: can't verify by adding, so don't touch
+            continue
+        parts, stated = _money_ranges(left), _money_ranges(right)
+        if len(parts) < 2 or not stated:
+            continue
+        low, high = sum(p[0] for p in parts), sum(p[1] for p in parts)
+        s_low, s_high = stated[0]
+        tol = lambda x: max(TOTAL_TOLERANCE * x, 25)  # noqa: E731
+        if abs(low - s_low) > tol(low) or abs(high - s_high) > tol(high):
+            found.append({"line": line.strip(), "stated": (s_low, s_high), "computed": (low, high)})
+    return found
+
+
+def fix_totals(text: str, mismatches: list[dict]) -> str:
+    """Last resort: rewrite the right-hand side of each mismatched total line with the computed sum."""
+    for m in mismatches:
+        left, right = m["line"].rsplit("=", 1)
+        low, high = m["computed"]
+        new_total = _fmt(low) if low == high else f"{_fmt(low)}–{_fmt(high)[1:]}"
+        right = MONEY_RE.sub(new_total, right, count=1)
+        text = text.replace(m["line"], f"{left}={right}", 1)
+    return text
+
+
+def _tool_calls_of(content) -> list[dict]:
+    calls = []
+    for b in content:
+        if b.type == "server_tool_use":
+            calls.append({"tool": b.name, "input": b.input})
+        elif b.type == "web_search_tool_result":
+            if isinstance(b.content, list):
+                calls.append({"tool": "web_search_result", "results": [r.url for r in b.content][:10]})
+            else:
+                calls.append({"tool": "web_search_result", "error": getattr(b.content, "error_code", "unknown")})
+    return calls
+
+
+class TravelAgent:
+    """Multi-turn travel planner. One instance is one conversation/session."""
+
+    def __init__(self, model: str = MODEL, trace_dir: Path = TRACE_DIR, web_search: bool = True,
+                 self_check: bool = True):
+        self.client = anthropic.Anthropic()
+        self.model = model
+        self.web_search = web_search
+        self.self_check = self_check
+        self.session_id = uuid.uuid4().hex[:12]
+        self.messages: list[dict] = []
+        self.last_options: list[str] = []
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        self.trace_path = trace_dir / f"{self.session_id}.jsonl"
+
+    # ---- tracing -------------------------------------------------------
+    def _trace(self, event: str, **fields) -> None:
+        record = {"ts": _now(), "session_id": self.session_id, "event": event, **fields}
+        with self.trace_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, default=str) + "\n")
+
+    # ---- model calls ---------------------------------------------------
+    def _create(self, messages: list[dict], **kwargs):
+        return self.client.beta.messages.create(
+            model=self.model,
+            max_tokens=16000,
+            thinking={"type": "adaptive"},
+            # Opus 5.5 defaults to "medium"; pin "high" to keep Opus 5's planning depth.
+            output_config={"effort": "high"},
+            betas=["server-side-fallback-2026-07-01"],
+            extra_body={"fallbacks": "default"},
+            messages=messages,
+            **kwargs,
+        )
+
+    def _generate(self, messages: list[dict]) -> tuple[str, list, list[dict], dict]:
+        """Run one assistant turn, resuming pause_turn. Returns (text, content, tool_calls, usage)."""
+        tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": 8}] if self.web_search else []
+        working = list(messages)
+        content, calls = [], []
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        for _ in range(MAX_PAUSE_CONTINUATIONS + 1):
+            resp = self._create(working, system=SYSTEM_PROMPT, tools=tools)
+            if resp.stop_reason == "refusal":
+                raise RuntimeError(f"model refused: {resp.stop_details}")
+            content.extend(resp.content)
+            calls.extend(_tool_calls_of(resp.content))
+            usage["input_tokens"] += resp.usage.input_tokens
+            usage["output_tokens"] += resp.usage.output_tokens
+            usage["model"] = resp.model  # reflects a fallback model if one served the turn
+            if resp.stop_reason != "pause_turn":
+                break
+            working.append({"role": "assistant", "content": resp.content})
+        return _final_text(content), content, calls, usage
+
+    def _conversation(self) -> str:
+        return "\n\n".join(
+            f"{m['role'].upper()}: {m['content'] if isinstance(m['content'], str) else _text_of(m['content'])}"
+            for m in self.messages
+        )
+
+    def _missing_essentials(self) -> list[str]:
+        """Number of travelers, trip length and departure city must come from the user, never be assumed."""
+        resp = self.client.messages.create(
+            model=self.model,
+            max_tokens=2000,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": ESSENTIALS_SCHEMA}},
+            messages=[{"role": "user", "content": ESSENTIALS_PROMPT.format(conversation=self._conversation())}],
+        )
+        status = json.loads(_text_of(resp.content))
+        return [field for field in CLARIFY_QUESTIONS if status[field] == "missing"]
+
+    def _check_preferences(self, reply: str) -> dict:
+        conversation = self._conversation()
+        resp = self.client.messages.create(
+            model=self.model,
+            max_tokens=4000,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": SELF_CHECK_SCHEMA}},
+            messages=[{"role": "user", "content": SELF_CHECK_PROMPT.format(conversation=conversation, reply=reply)}],
+        )
+        prefs = json.loads(_text_of(resp.content))["preferences"]
+        met = sum(p["met"] for p in prefs)
+        return {"preferences": prefs, "coverage": met / len(prefs) if prefs else 1.0}
+
+    # ---- public API ----------------------------------------------------
+    def send(self, user_message: str) -> str:
+        """Send one user turn; returns the assistant's reply text."""
+        self.messages.append({"role": "user", "content": user_message})
+        self._trace("input", turn=len(self.messages), text=user_message, model=self.model)
+
+        missing = self._missing_essentials()
+        if missing:
+            questions = [CLARIFY_QUESTIONS[f] for f in missing]
+            if len(questions) == 1:
+                ask = "one quick question: " + questions[0]
+            else:
+                ask = "a couple of quick questions:\n\n" + "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
+            text = "Happy to help plan this! Before I build your options, " + ask
+            self.messages.append({"role": "assistant", "content": text})
+            self.last_options = []
+            self._trace("clarification", missing=missing)
+            self._trace("output", turn=len(self.messages), text=text, tool_calls=[], usage={"model": self.model},
+                        preference_coverage=None, options=[])
+            return text
+
+        text, content, calls, usage = self._generate(self.messages)
+        check, heads_up = None, ""
+        has_plan = sum(line.startswith("## Option") for line in text.splitlines()) >= 2
+        if self.self_check and has_plan:
+            # Evaluator-optimizer step: if the plan meets < 70% of the stated preferences,
+            # revise once; if it still falls short, say so instead of handing over a generic plan.
+            # Short follow-up answers are skipped: they aren't meant to restate every preference.
+            check = self._check_preferences(text)
+            self._trace("self_check", attempt=1, **check)
+            if check["coverage"] < STOP_THRESHOLD:
+                missed = [p["preference"] for p in check["preferences"] if not p["met"]]
+                revise = self.messages + [
+                    {"role": "assistant", "content": content},
+                    {"role": "user", "content": "Revise your last reply so it concretely meets these preferences it missed: "
+                     + "; ".join(missed) + ". Reply with the full revised answer only."},
+                ]
+                text2, content2, calls2, usage2 = self._generate(revise)
+                calls += calls2
+                usage = {k: (usage.get(k, 0) + v if isinstance(v, int) else v) for k, v in usage2.items()}
+                check = self._check_preferences(text2)
+                self._trace("self_check", attempt=2, **check)
+                text, content = text2, content2
+                if check["coverage"] < STOP_THRESHOLD:
+                    still = [p["preference"] for p in check["preferences"] if not p["met"]]
+                    heads_up = ("**Heads up:** I couldn't build a plan that meets enough of your preferences. "
+                                "These are the ones I couldn't satisfy: " + "; ".join(still)
+                                + ". Could you relax one of them? Here is the closest I could get:\n\n")
+                    self._trace("stopped_below_threshold", coverage=check["coverage"], unmet=still)
+
+        # Arithmetic check (deterministic): every "Estimated total" must equal the sum of its parts.
+        # One targeted revision with the correct sums; if still wrong, code fixes the totals itself.
+        mismatches = total_mismatches(text)
+        if mismatches:
+            self._trace("total_check", attempt=1, mismatches=mismatches)
+            details = "; ".join(f"one line states {_fmt(m['stated'][0])}–{_fmt(m['stated'][1])[1:]} but its parts sum to "
+                                f"{_fmt(m['computed'][0])}–{_fmt(m['computed'][1])[1:]}" for m in mismatches)
+            revise = self.messages + [
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": "Some Estimated total lines don't equal the sum of their parts: " + details
+                 + ". Correct those totals, and any budget comparison or summary that depends on them. "
+                   "Reply with the full corrected answer only."},
+            ]
+            text2, content2, calls2, usage2 = self._generate(revise)
+            calls += calls2
+            usage = {k: (usage.get(k, 0) + v if isinstance(v, int) else v) for k, v in usage2.items()}
+            text, content = text2, content2
+            mismatches = total_mismatches(text)
+            if mismatches:
+                text = fix_totals(text, mismatches)
+                self._trace("total_check", attempt=2, mismatches=mismatches, fixed_in_code=True)
+        text = heads_up + text
+
+        # Store text only: keeps history valid if a fallback model served this turn.
+        self.messages.append({"role": "assistant", "content": text})
+        self.last_options = [line.lstrip("# ").strip() for line in text.splitlines() if line.startswith("## Option")]
+        self._trace("output", turn=len(self.messages), text=text, tool_calls=calls, usage=usage,
+                    preference_coverage=check["coverage"] if check else None, options=self.last_options)
+        return text
+
+    def record_selection(self, choice: int | None) -> None:
+        """Log which option the user picked (1-3) or None if they picked none. Feeds pick/override-rate metrics."""
+        self._trace("selection", choice=choice, top_pick=1, options=self.last_options)
+
+
+def main() -> None:
+    agent = TravelAgent()
+    print("Travel planner. Describe your trip (blank line to quit).")
+    print(f"Trace: {agent.trace_path}\n")
+    while True:
+        try:
+            msg = input("You: ").strip()
+        except EOFError:
+            break
+        if not msg:
+            break
+        print("\nPlanning...\n")
+        print(agent.send(msg) + "\n")
+        if agent.last_options:
+            pick = input("Which option would you pick? [1/2/3, n = none, Enter = undecided]: ").strip().lower()
+            if pick in {"1", "2", "3"}:
+                agent.record_selection(int(pick))
+            elif pick == "n":
+                agent.record_selection(None)
+    print(f"Session saved to {agent.trace_path}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

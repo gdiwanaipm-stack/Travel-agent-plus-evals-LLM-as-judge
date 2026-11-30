@@ -260,7 +260,7 @@ class TravelAgent:
 
     def _generate(self, messages: list[dict]) -> tuple[str, list, list[dict], dict]:
         """Run one assistant turn, resuming pause_turn. Returns (text, content, tool_calls, usage)."""
-        tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": 8}] if self.web_search else []
+        tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": 5}] if self.web_search else []
         working = list(messages)
         content, calls = [], []
         usage = {"input_tokens": 0, "output_tokens": 0}

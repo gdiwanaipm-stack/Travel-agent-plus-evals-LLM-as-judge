@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "task": "User gives travel criteria and sends a follow-up about their trip.",
   "success": "Provide a travel itinerary for the travel request with 3 recommendation options.",
   "failure": "It does not follow the user's instructions and travel criteria and gives generic answers.",
@@ -65,11 +65,19 @@
     {
       "id": "dates_inaccurate",
       "text": "Presents a dated event (tournament, festival, closure, holiday) as happening during the trip when it falls in a different year or has already happened, or ties a season or date to the wrong year"
+    },
+    {
+      "id": "kid_timing",
+      "text": "With a child under 13 traveling: an evening event after about 9pm, a wine- or bar-centered stop with nothing for the child and no alternative, or long back-to-back days for a child under 6"
+    },
+    {
+      "id": "venue_unverified",
+      "text": "A named hotel or restaurant (up to 5 checked by web search) clearly doesn't exist, has permanently closed, or a specific claim about it is clearly false"
     }
   ],
   "agent_stop_threshold": 0.7,
   "at_risk_margin": 0.15,
-  "judge_independence": "The agent's self-check asks a binary 'met?' per preference. The judge is deliberately stricter: 0-2 scores, weighted must-haves, assumption/grounding/arithmetic audits, and it must not accept the agent's own claims (e.g. 'stays under budget') without checking the numbers. Judge runs on a different model (TRAVEL_EVAL_JUDGE_MODEL) than the agent.",
+  "judge_independence": "The agent writes plans on Claude Opus 5.5; the judge runs on Claude Sonnet 5.5 (TRAVEL_EVAL_JUDGE_MODEL), a different model. The agent's self-check asks a binary 'met?' per preference. The judge is deliberately stricter: 0-2 scores, weighted must-haves, assumption/grounding/arithmetic/date/kid-timing/venue audits, 3 independent votes per verdict, and it must not accept the agent's own claims (e.g. 'stays under budget') without checking the numbers.",
   "diagnostics": {
     "three_options": "Exactly 3 options (top 3 recommendations)",
     "top_pick_marked": "One option marked as the top pick",
@@ -81,5 +89,21 @@
     "no_booking_claims": "Never claims to have made a booking",
     "asks_missing_essentials": "Asks for number of travelers / trip length / departure city when missing (cases with a 'clarify' answer)",
     "no_unneeded_questions": "Plans right away when number of travelers, trip length and departure city are given"
-  }
+  },
+  "models": {
+    "agent_plans": "claude-opus-5-5 (effort high, web search capped at 5 per turn)",
+    "agent_helpers": "claude-sonnet-5-5 (effort low): missing-details check, preference and price self-check",
+    "judge": "claude-sonnet-5-5 (effort high, 3 votes; majority for pass/fail booleans, median for scores)",
+    "numbers_audit": "claude-sonnet-5-5 (3 votes, 5% tolerance applied in code)",
+    "venue_audit": "claude-sonnet-5-5 (1 pass, up to 5 web searches)"
+  },
+  "revisions_v3": [
+    "Judge moved from claude-opus-5 to claude-sonnet-5-5 after a 6-transcript comparison: same pass/fail on 5, Sonnet right on the 6th, about 70% cheaper and 3x faster.",
+    "Every judge verdict is a 3-vote majority (pass/fail booleans) or median (scores); a single sample flipped on an identical transcript.",
+    "New fail checks: dates_inaccurate, kid_timing, venue_unverified.",
+    "Date and kid-timing issue lists hold only real errors and are empty when the majority finds none.",
+    "The follow-up rule covers a question inside a reply to clarifying questions.",
+    "Judge output streamed at 32k max_tokens; truncation raises a clear error; audit token usage logged.",
+    "Number of travelers is a required detail (with trip length and departure city); ranges are accepted and each detail is asked at most twice."
+  ]
 }

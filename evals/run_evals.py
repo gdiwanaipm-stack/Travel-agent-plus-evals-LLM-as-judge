@@ -71,6 +71,10 @@ def decide(plan: dict, judge: dict) -> dict:
         fail.append("numbers_inconsistent")
     if not judge.get("dates_accurate", True):
         fail.append("dates_inaccurate")
+    if not judge.get("kid_timing_ok", True):
+        fail.append("kid_timing")
+    if not judge.get("venues_ok", True):
+        fail.append("venue_unverified")
 
     pass_when = {
         "detailed_plan_friendly_tone": judge["detailed_plan_with_options"] and judge["tone_friendly_professional"],

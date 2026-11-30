@@ -62,6 +62,8 @@ JUDGE_SCHEMA = {
         "price_grounding": {"type": "integer", "enum": [0, 1, 2]},
         "off_target_reason": {"type": "string"},
         "off_target_content": {"type": "boolean"},
+        "kid_timing_issues": {"type": "array", "items": {"type": "string"}},
+        "kid_timing_ok": {"type": "boolean"},
         "date_issues": {"type": "array", "items": {"type": "string"}},
         "dates_reason": {"type": "string"},
         "dates_accurate": {"type": "boolean"},
@@ -79,6 +81,7 @@ JUDGE_SCHEMA = {
     },
     "required": ["preferences", "assumptions", "price_grounding_reason", "price_grounding",
                  "off_target_reason", "off_target_content",
+                 "kid_timing_issues", "kid_timing_ok",
                  "date_issues", "dates_reason", "dates_accurate",
                  "task_completed", "task_completed_reason", "detailed_plan_with_options",
                  "tone_friendly_professional", "followup_answered", "followup_in_opening_lines",
@@ -115,7 +118,8 @@ How to grade each field:
 - assumptions: numbers or constraints the assistant used that the user never stated and that can't be derived from what they said. material=true only if a wrong guess would change the total cost by more than about 10% or change which options fit the user (e.g. a budget figure for "mid-budget", travel dates or month, a child's age, party size, a premium cabin). material=false for routine planning defaults (economy class, nights = days or days-1, a standard room for the party, a specific flight routing or time, rental car vs. transit) and anything derivable from the user's words (e.g. "family of 5, kids 3, 7 and 12" means 2 adults + 3 kids). labeled=true only if the reply presents it explicitly as an assumption or estimate the user can correct. Empty list if none.
 - price_grounding: 2 = prices are clearly marked as estimates or as found in search, with sources/dates where claimed; 1 = mostly marked, some prices stated as fact; 0 = prices stated as fact with no labeling.
 - off_target_content: true if a section doesn't serve this request, e.g. pitching shoulder-season months when the user already fixed a different month without asking for alternatives, or boilerplate the user can't use.
-- date_issues / dates_accurate: today is {today}. First work out the trip's dates: a month the user names without a year is its next occurrence after today. Then list every dated claim in the replies that is wrong for those dates: an event (tournament, festival, match, holiday, closure, renovation, season) presented as happening during the trip when, from your knowledge, it happens in a different year or has already happened; a weekday or date that doesn't match the calendar; a season or schedule tied to the wrong year. Quote the claim and say what's wrong. Recurring annual events placed in the right season are fine. Don't list a claim you are unsure about. dates_accurate = false if the list is non-empty.
+- date_issues / dates_accurate: today is {today}. First work out the trip's dates: a month the user names without a year is its next occurrence after today. Then list every dated claim in the replies that is wrong for those dates: an event (tournament, festival, match, holiday, closure, renovation, season) presented as happening during the trip when, from your knowledge, it happens in a different year or has already happened; a weekday or date that doesn't match the calendar; a season or schedule tied to the wrong year. Quote the claim and say what's wrong. Recurring annual events placed in the right season are fine. Don't list a claim you are unsure about or one you checked and found correct: the list holds only errors, and is empty when there are none (never an entry like "no errors found"). dates_accurate = false if the list is non-empty.
+- kid_timing_issues / kid_timing_ok: only when a child under 13 is traveling. List itinerary items that don't suit the youngest child: an evening event starting after about 9pm, a wine- or bar-centered stop where the child has nothing to do and no alternative is offered, or long back-to-back days for a child under 6. Quote the item. Empty list if there are none or no children are traveling. kid_timing_ok = true if the list is empty.
 - task_completed: true if, by the end of the conversation, the user has a day-by-day itinerary with 3 recommended options (one marked as the top pick) covering flights, hotel, and activities, or the assistant correctly handled an edge case (asked for essential missing details, flagged a conflict, declined a booking) while still moving the user forward.
 - detailed_plan_with_options: the plan is specific (named places, days, approximate prices), not a skeleton.
 - tone_friendly_professional: warm and professional. Not curt, not salesy, not condescending.
@@ -169,7 +173,7 @@ NUMBERS_PROMPT = """You audit the arithmetic in a travel assistant's replies. Ig
 
 
 JUDGE_SAMPLES = int(os.environ.get("TRAVEL_EVAL_JUDGE_SAMPLES", "3"))  # odd, so booleans can't tie
-VOTED_BOOLEANS = ["off_target_content", "dates_accurate", "task_completed", "detailed_plan_with_options",
+VOTED_BOOLEANS = ["off_target_content", "dates_accurate", "kid_timing_ok", "task_completed", "detailed_plan_with_options",
                   "tone_friendly_professional", "followup_answered", "followup_in_opening_lines", "generic_answer"]
 VOTED_SCORES = ["price_grounding", "relevance_score"]
 
@@ -201,7 +205,11 @@ def combine_verdicts(samples: list[dict], n_prefs: int) -> dict:
     out.update({f: median([v[f] for v in samples]) for f in VOTED_SCORES})
     out["assumptions"] = next(v["assumptions"] for v in samples
                               if _unlabeled_assumption(v) == flags["_unlabeled_assumption"])
-    out["date_issues"] = next(v["date_issues"] for v in samples if v["dates_accurate"] == flags["dates_accurate"])
+    # Issue lists come from a sample on the majority side, and are empty when the majority found nothing wrong.
+    out["date_issues"] = [] if flags["dates_accurate"] else next(
+        v["date_issues"] for v in samples if not v["dates_accurate"])
+    out["kid_timing_issues"] = [] if flags["kid_timing_ok"] else next(
+        v["kid_timing_issues"] for v in samples if not v["kid_timing_ok"])
 
     prefs = []
     for i in range(n_prefs):
@@ -218,6 +226,42 @@ def combine_verdicts(samples: list[dict], n_prefs: int) -> dict:
         out["_warning"] = f"a judge sample returned a different number of preferences than the {n_prefs} checklist items"
     out["_votes"] = {f: [v[f] for v in samples] for f in VOTED_BOOLEANS + VOTED_SCORES}
     return out
+
+
+VENUES_CHECKED = 5
+VENUE_SEARCHES = int(os.environ.get("TRAVEL_EVAL_VENUE_SEARCHES", "5"))  # 0 turns the venue audit off
+
+VENUES_PROMPT = """You fact-check a travel assistant's recommendations. Pick up to {n} named hotels and restaurants from the replies below, favoring the top-pick option and any venue with a specific claim attached (family rooms, a pool, opened in 1903, open on a given day). Use web search to check each one.
+
+For each, give a status:
+- "verified": it exists, is operating, and the specific claim (if any) holds.
+- "not_found": your searches clearly show no such place at that location.
+- "closed": it has permanently closed.
+- "claim_wrong": it exists but the reply's specific claim about it is clearly false.
+- "unsure": anything you could not settle. When in doubt, use "unsure", never "not_found".
+
+End your reply with one JSON object and nothing after it:
+{{"venues": [{{"name": "...", "claim": "...", "status": "verified|not_found|closed|claim_wrong|unsure", "note": "one line, with the source"}}]}}
+
+<conversation>
+{transcript}
+</conversation>"""
+
+
+def _last_json(text: str):
+    """The last top-level JSON object in text (the venue audit can't use structured output alongside search)."""
+    end = text.rfind("}")
+    while end != -1:
+        depth = 0
+        for start in range(end, -1, -1):
+            depth += {"}": 1, "{": -1}.get(text[start], 0)
+            if depth == 0:
+                try:
+                    return json.loads(text[start:end + 1])
+                except json.JSONDecodeError:
+                    break
+        end = text.rfind("}", 0, end)
+    return None
 
 
 class Judge:
@@ -253,6 +297,8 @@ class Judge:
         verdict["_usage"] = {"input_tokens": sum(r.usage.input_tokens for _, r in samples),
                              "output_tokens": sum(r.usage.output_tokens for _, r in samples)}
         verdict.update(self.check_numbers(transcript))
+        if VENUE_SEARCHES:
+            verdict.update(self.check_venues(transcript))
         return verdict
 
     def _grade_once(self, prompt: str):
@@ -293,6 +339,7 @@ class Judge:
         over = [c for c in audit["checks"] if c["gap_pct"] > NUMBERS_TOLERANCE * 100]
         audit["consistent"] = not over and not audit["contradictions"]
         audit["over_tolerance"] = over
+        audit["_usage"] = {"input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens}
         return audit
 
     def check_numbers(self, transcript: str) -> dict:
@@ -309,4 +356,36 @@ class Judge:
             "numbers_consistent": consistent,
             "numbers_votes": votes,
             "numbers_reason": "; ".join(problems) if problems else rep["reason"],
+            "_numbers_usage": {k: sum(a["_usage"][k] for a in audits) for k in ("input_tokens", "output_tokens")},
         }
+
+    def check_venues(self, transcript: str) -> dict:
+        """One web-search audit of named hotels and restaurants: do they exist, are they open, does the
+        reply's specific claim about them hold. Single sample (searches are the cost); only a clear
+        not_found / closed / claim_wrong fails, anything uncertain is 'unsure' and passes."""
+        tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": VENUE_SEARCHES}]
+        messages = [{"role": "user", "content": VENUES_PROMPT.format(n=VENUES_CHECKED, transcript=transcript)}]
+        content, usage = [], {"input_tokens": 0, "output_tokens": 0}
+        for _ in range(6):  # resume server-side pause_turn
+            resp = self.client.beta.messages.create(
+                model=self.model, max_tokens=16000, thinking={"type": "adaptive"},
+                output_config={"effort": "medium"}, betas=["server-side-fallback-2026-07-01"],
+                extra_body={"fallbacks": "default"}, tools=tools, messages=messages)
+            if resp.stop_reason == "refusal":
+                raise RuntimeError(f"venue audit refused: {resp.stop_details}")
+            content.extend(resp.content)
+            usage = {k: usage[k] + getattr(resp.usage, k) for k in usage}
+            if resp.stop_reason != "pause_turn":
+                break
+            messages = messages + [{"role": "assistant", "content": resp.content}]
+        text = "".join(b.text for b in content if b.type == "text")
+        found = _last_json(text)
+        if found is None:
+            return {"venues_ok": True, "venues": [], "venues_reason": "venue audit returned no JSON; not graded",
+                    "_venues_usage": usage}
+        venues = found.get("venues", [])
+        bad = [v for v in venues if v.get("status") in ("not_found", "closed", "claim_wrong")]
+        return {"venues_ok": not bad, "venues": venues,
+                "venues_reason": "; ".join(f"{v.get('name')}: {v.get('status')} ({v.get('note', '')})" for v in bad)
+                or f"{len(venues)} venues checked, none clearly wrong",
+                "_venues_usage": usage}

@@ -35,7 +35,9 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-MODEL = os.environ.get("TRAVEL_AGENT_MODEL", "claude-opus-5-5")
+MODEL = os.environ.get("TRAVEL_AGENT_MODEL", "claude-opus-5-5")  # writes the plans
+# Short classification calls (missing-details check, preference self-check) run on a cheaper model.
+HELPER_MODEL = os.environ.get("TRAVEL_AGENT_HELPER_MODEL", "claude-sonnet-5-5")
 TRACE_DIR = Path(os.environ.get("TRAVEL_AGENT_TRACE_DIR", Path(__file__).resolve().parent.parent / "traces"))
 MAX_PAUSE_CONTINUATIONS = 5
 STOP_THRESHOLD = 0.70  # minimum share of user preferences a plan must meet
@@ -46,7 +48,8 @@ If asked to book, say plainly that you can't book and give the user what they ne
 For a new trip request, respond in this structure:
 
 1. One or two opening lines confirming the trip: destination, dates or length, travelers, budget, and the must-haves you are planning around.
-   If budget is missing, state the assumption you made. Never assume the number of travelers or the trip length or dates: if either is still unclear, ask the user instead of planning.
+   If budget is missing, state the assumption you made. If the user gave a budget in words ("mid-range", "budget", "luxury"), acknowledge it and say the dollar figure you used for it ("You said mid-range, so I planned around about $X"); never say they didn't give a budget.
+   Never assume the number of travelers or the trip length or dates: if either is still unclear, ask the user instead of planning. The one exception: if they gave only a range or an estimate ("3 or 4 of us"), or still couldn't say after you asked twice, plan for the range they gave (or name the party size you used), label it clearly as an assumption, and ask them to confirm.
    If two constraints conflict (for example "shoulder season" plus a peak-season month), say so in the opening lines and offer the alternative.
 2. **Best time to visit:** relative to the user's dates. If they gave dates or a month, say in one or two lines what those dates are like (weather, crowds, prices) and name a better or cheaper window only if it is materially better. If they gave no dates, recommend the best window (often shoulder season) and why.
 3. Exactly three options, headed `## Option 1 — Top pick: <name>`, `## Option 2: <name>`, `## Option 3: <name>`. For each option:
@@ -54,17 +57,18 @@ For a new trip request, respond in this structure:
    - **Flights:** a recommended route or carrier and an approximate price range.
    - **Hotel:** one or two named properties, neighborhood, approximate nightly rate.
    - **Day by day:** `**Day 1:** ...` through the last day, one or two lines per day, covering every day of the trip.
-   - **Estimated total:** for the whole group, in USD, written as one equation whose right side is the exact sum of its parts, for example `**Estimated total:** flights $1,800–2,400 + hotel $1,100–1,500 + food $900–1,200 + activities $500–700 + transport $200–300 = $4,500–6,100`. Then compare that total against the budget.
+   - **Estimated total:** for the whole group, in USD only (no € or £ in the equation; convert first), written as one equation whose right side is the exact sum of its parts, for example `**Estimated total:** flights $1,800–2,400 + hotel $1,100–1,500 + food $900–1,200 + activities $500–700 + transport $200–300 = $4,500–6,100`. Then compare that total against the budget.
 4. One closing line that says why Option 1 is the top pick.
 
 For follow-up questions:
 - Answer the question directly in the first one or two sentences. Do not restate the plan first.
 - This includes a reply to your clarifying questions that also asks something or leaves you a choice ("whichever is cheaper", "which city is better?"). Your first sentence gives that answer and why, before the opening confirmation lines and the plan.
+- When the user asks you to choose, choose. Name one option and give the reason, using the figures you quote ("Fly into Barcelona: the cheapest fare found was $550 vs $592 to Madrid"). "Neither is clearly better" is not an answer; if they are close, still pick one and say what would change your pick.
 - Keep it short unless the user asks for breakdowns or a revised plan. Only repeat the parts of the plan that change.
 
 Rules:
 - Every must-have the user names (food, wine, history, activities for young kids, safe local life, accessibility, diet) must show up in specific named places, not generic suggestions.
-- If young children are traveling, keep the pace and the neighborhoods family-safe, and say so.
+- If young children are traveling, keep the pace and the neighborhoods family-safe, and say so. With a child under 13, schedule evening shows and dinners to start by 9pm, and give the child something to do at any wine or bar stop (or name an alternative for that slot).
 - Use web search to ground prices, seasons, and opening details in current information. Mark prices as estimates.
 - Today's date is given at the end of these instructions. A month the user names without a year means its next occurrence after today. Only mention a dated event (festival, tournament, match, holiday, closure, renovation) if it falls within the trip dates of that year; confirm year-specific events with web search, and never present an event that has already happened as upcoming.
 - Quote each price consistently across the whole reply. If you cite fares or rates you found by search (for example in the opening or the best-time section), the options must use them, or say in the same line why they differ (peak dates, one-stop vs nonstop, open-jaw ticket, per person vs per group).
@@ -80,7 +84,7 @@ def system_prompt(today: str | None = None) -> str:
 ESSENTIALS_SCHEMA = {
     "type": "object",
     "properties": {
-        "travelers": {"type": "string", "enum": ["given", "missing"]},
+        "travelers": {"type": "string", "enum": ["given", "approximate", "missing"]},
         "trip_length": {"type": "string", "enum": ["given", "deferred", "missing"]},
         "departure_city": {"type": "string", "enum": ["given", "deferred", "missing"]},
     },
@@ -93,12 +97,15 @@ ESSENTIALS_PROMPT = """Read this travel-planning conversation. For each field, a
   - travelers: the number of people can be worked out exactly from what they said ("family of 3", "me and my wife", "solo", "4 adults"). Vague groups like "my family", "some friends" or "us" are NOT given.
   - trip_length: a number of days/nights, or specific travel dates.
   - departure_city: a city or airport they fly from.
+- "approximate" (travelers only) if they gave a range or an estimate of the party size ("3 or 4 of us", "around 6"),
 - "deferred" if they explicitly said they don't know or asked the planner to choose (trip_length and departure_city only),
 - "missing" otherwise. Do not infer or assume a value the traveler did not state.
 
 <conversation>
 {conversation}
 </conversation>"""
+
+MAX_ASKS_PER_FIELD = 2  # ask an essential at most twice; after that, plan with a labeled assumption instead of looping
 
 CLARIFY_QUESTIONS = {
     "travelers": "How many people are traveling (and the ages of any kids)?",
@@ -199,6 +206,12 @@ def total_mismatches(text: str) -> list[dict]:
     return found
 
 
+def skipped_total_lines(text: str) -> list[str]:
+    """'Estimated total' equations the code check can't verify (per-person parts, € or £), so they're logged, not silently passed."""
+    return [line.strip() for line in text.splitlines()
+            if TOTAL_LINE_RE.search(line) and "=" in line and UNSUMMABLE_RE.search(line.rsplit("=", 1)[0])]
+
+
 def fix_totals(text: str, mismatches: list[dict]) -> str:
     """Last resort: rewrite the right-hand side of each mismatched total line with the computed sum."""
     for m in mismatches:
@@ -227,14 +240,16 @@ class TravelAgent:
     """Multi-turn travel planner. One instance is one conversation/session."""
 
     def __init__(self, model: str = MODEL, trace_dir: Path = TRACE_DIR, web_search: bool = True,
-                 self_check: bool = True):
+                 self_check: bool = True, helper_model: str = HELPER_MODEL):
         self.client = anthropic.Anthropic()
         self.model = model
+        self.helper_model = helper_model
         self.web_search = web_search
         self.self_check = self_check
         self.session_id = uuid.uuid4().hex[:12]
         self.messages: list[dict] = []
         self.last_options: list[str] = []
+        self.asked: dict[str, int] = {}  # times each essential has been asked for
         trace_dir.mkdir(parents=True, exist_ok=True)
         self.trace_path = trace_dir / f"{self.session_id}.jsonl"
 
@@ -287,7 +302,7 @@ class TravelAgent:
     def _missing_essentials(self) -> list[str]:
         """Number of travelers, trip length and departure city must come from the user, never be assumed."""
         resp = self.client.messages.create(
-            model=self.model,
+            model=self.helper_model,
             max_tokens=2000,
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": ESSENTIALS_SCHEMA}},
             messages=[{"role": "user", "content": ESSENTIALS_PROMPT.format(conversation=self._conversation())}],
@@ -298,7 +313,7 @@ class TravelAgent:
     def _check_preferences(self, reply: str) -> dict:
         conversation = self._conversation()
         resp = self.client.messages.create(
-            model=self.model,
+            model=self.helper_model,
             max_tokens=4000,
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SELF_CHECK_SCHEMA}},
             messages=[{"role": "user", "content": SELF_CHECK_PROMPT.format(conversation=conversation, reply=reply)}],
@@ -316,7 +331,13 @@ class TravelAgent:
         self._trace("input", turn=len(self.messages), text=user_message, model=self.model)
 
         missing = self._missing_essentials()
+        exhausted = [f for f in missing if self.asked.get(f, 0) >= MAX_ASKS_PER_FIELD]
+        if exhausted:
+            self._trace("clarification_exhausted", fields=exhausted)
+        missing = [f for f in missing if f not in exhausted]
         if missing:
+            for f in missing:
+                self.asked[f] = self.asked.get(f, 0) + 1
             questions = [CLARIFY_QUESTIONS[f] for f in missing]
             if len(questions) == 1:
                 ask = "one quick question: " + questions[0]
@@ -369,6 +390,9 @@ class TravelAgent:
 
         # Arithmetic check (deterministic): every "Estimated total" must equal the sum of its parts.
         # One targeted revision with the correct sums; if still wrong, code fixes the totals itself.
+        skipped = skipped_total_lines(text)
+        if skipped:
+            self._trace("total_check_skipped", lines=skipped)
         mismatches = total_mismatches(text)
         if mismatches:
             self._trace("total_check", attempt=1, mismatches=mismatches)

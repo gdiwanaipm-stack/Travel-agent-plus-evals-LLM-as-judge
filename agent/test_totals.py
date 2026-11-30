@@ -41,3 +41,21 @@ def test_unverifiable_lines_are_skipped():
     assert total_mismatches("Estimated total: flights $650 pp × 3 + hotel $300/night = $9,999") == []
     assert total_mismatches("Estimated total: hotel €900 + food €400 = $9,999") == []
     assert total_mismatches("Flights $500 + hotel $500 = $5,000") == []  # not a total line
+
+
+
+def test_skipped_total_lines_logs_euro_and_per_person():
+    from travel_agent import skipped_total_lines
+    text = ("**Estimated total:** flights \u20ac900 + hotel \u20ac600 = \u20ac1,500\n"
+            "**Estimated total:** flights $900 + hotel $600 = $1,500")
+    assert skipped_total_lines(text) == ["**Estimated total:** flights \u20ac900 + hotel \u20ac600 = \u20ac1,500"]
+
+
+def test_essential_asked_at_most_twice(tmp_path):
+    from travel_agent import TravelAgent
+    agent = TravelAgent(trace_dir=tmp_path, self_check=False)
+    agent._missing_essentials = lambda: ["travelers"]
+    agent._generate = lambda messages: ("Here is a plan for 3-4 travelers (assumed).", [], [], {})
+    first, second, third = (agent.send(m) for m in ("Plan Chicago", "not sure", "still not sure"))
+    assert "How many people" in first and "How many people" in second
+    assert third.startswith("Here is a plan")

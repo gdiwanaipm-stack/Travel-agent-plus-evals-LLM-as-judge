@@ -159,7 +159,7 @@ def test_judge_prompt_formats_with_today():
 
 
 def _sample(**over):
-    base = {"off_target_content": False, "dates_accurate": True, "task_completed": True,
+    base = {"off_target_content": False, "dates_accurate": True, "kid_timing_ok": True, "kid_timing_issues": [], "task_completed": True,
             "detailed_plan_with_options": True, "tone_friendly_professional": True, "followup_answered": True,
             "followup_in_opening_lines": True, "generic_answer": False, "price_grounding": 2, "relevance_score": 5,
             "assumptions": [], "date_issues": [], "followup_reason": "ok",
@@ -195,3 +195,27 @@ def test_combine_verdicts_missing_preference_counts_as_zero():
     short = _sample(preferences=[{"preference": "a", "evidence": "e", "score": 2}])
     out = combine_verdicts([short, short, _sample()], 2)
     assert out["preferences"][1]["score"] == 0 and "_warning" in out
+
+
+
+def test_decide_kid_timing_and_venue_fail():
+    plan = {"three_options": True, "day_by_day": True}
+    d = decide(plan, {**GOOD_JUDGE, "kid_timing_ok": False, "venues_ok": False})
+    assert {"kid_timing", "venue_unverified"} <= set(d["fail_reasons"])
+
+
+def test_combine_verdicts_issue_lists_empty_when_majority_fine():
+    from judge import combine_verdicts
+    noisy = _sample(date_issues=["No clearly wrong dates were found."])  # dates_accurate stays True
+    out = combine_verdicts([noisy, noisy, _sample()], 2)
+    assert out["dates_accurate"] is True and out["date_issues"] == []
+    late = _sample(kid_timing_ok=False, kid_timing_issues=["9:30pm flamenco"])
+    out = combine_verdicts([late, late, _sample()], 2)
+    assert out["kid_timing_ok"] is False and out["kid_timing_issues"] == ["9:30pm flamenco"]
+
+
+def test_last_json_takes_final_object():
+    from judge import _last_json
+    text = 'I checked {"draft": 1}. Final:\n{"venues": [{"name": "Can Sol\u00e9", "status": "verified"}]}'
+    assert _last_json(text)["venues"][0]["status"] == "verified"
+    assert _last_json("no json here") is None

@@ -70,6 +70,7 @@ If the traveler hasn't said how long the trip is or where they're flying from, t
 | Env var | Default |
 |---|---|
 | `TRAVEL_AGENT_MODEL` | `claude-opus-5-5` |
+| `TRAVEL_AGENT_HELPER_MODEL` | `claude-sonnet-5-5` |
 | `TRAVEL_EVAL_JUDGE_MODEL` | `claude-sonnet-5-5` |
 | `TRAVEL_AGENT_TRACE_DIR` | `./traces` |
 

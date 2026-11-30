@@ -40,6 +40,8 @@ MODEL = os.environ.get("TRAVEL_AGENT_MODEL", "claude-opus-5-5")  # writes the pl
 HELPER_MODEL = os.environ.get("TRAVEL_AGENT_HELPER_MODEL", "claude-sonnet-5-5")
 TRACE_DIR = Path(os.environ.get("TRAVEL_AGENT_TRACE_DIR", Path(__file__).resolve().parent.parent / "traces"))
 MAX_PAUSE_CONTINUATIONS = 5
+PLAN_MAX_TOKENS = 64000  # 16k cut a Thailand plan off mid Option 2; streamed, so the SDK allows this much
+CUT_OFF_NOTE = "\n\n*This reply hit its length limit and may be cut off. Ask me to continue and I'll finish it.*"
 STOP_THRESHOLD = 0.70  # minimum share of user preferences a plan must meet
 
 SYSTEM_PROMPT = """You are a friendly, professional travel planner. You recommend; you never book.
@@ -72,6 +74,7 @@ Rules:
 - Use web search to ground prices, seasons, and opening details in current information. Mark prices as estimates.
 - Today's date is given at the end of these instructions. A month the user names without a year means its next occurrence after today. Only mention a dated event (festival, tournament, match, holiday, closure, renovation) if it falls within the trip dates of that year; confirm year-specific events with web search, and never present an event that has already happened as upcoming.
 - Quote each price consistently across the whole reply. If you cite fares or rates you found by search (for example in the opening or the best-time section), the options must use them, or say in the same line why they differ (peak dates, one-stop vs nonstop, open-jaw ticket, per person vs per group).
+- Every option's high end must fit a numeric budget. If an option can't fit, trim a line item until it does, or state plainly that it is over, by how much, and the concrete change that brings it under. "About $60 over" with no fix doesn't count.
 - Compute every total from its line items; never estimate a total separately. In any cost table, the Total row must equal the sum of the rows above it, and a claim like "within budget" must hold for the high end of the range.
 - Keep it tight. Use specific names, not filler."""
 
@@ -94,7 +97,7 @@ ESSENTIALS_SCHEMA = {
 
 ESSENTIALS_PROMPT = """Read this travel-planning conversation. For each field, answer:
 - "given" if the traveler stated it:
-  - travelers: the number of people can be worked out exactly from what they said ("family of 3", "me and my wife", "solo", "4 adults"). Vague groups like "my family", "some friends" or "us" are NOT given.
+  - travelers: the number of people can be worked out exactly from what they said ("family of 3", "me and my wife", "solo", "4 adults"). A partner named with "we" or "us" and nobody else mentioned is 2 ("My wife uses a wheelchair. We want 5 days..." = 2; "my husband and I" = 2). Vague groups like "my family", "some friends" or a bare "us" are NOT given, and neither is "we" plus children with no adult count ("we're going with our 2-year-old" doesn't say how many adults).
   - trip_length: a number of days/nights, or specific travel dates.
   - departure_city: a city or airport they fly from.
 - "approximate" (travelers only) if they gave a range or an estimate of the party size ("3 or 4 of us", "around 6"),
@@ -129,8 +132,9 @@ SELF_CHECK_SCHEMA = {
             },
         },
         "price_contradictions": {"type": "array", "items": {"type": "string"}},
+        "over_budget": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["preferences", "price_contradictions"],
+    "required": ["preferences", "price_contradictions", "over_budget"],
     "additionalProperties": False,
 }
 
@@ -138,6 +142,8 @@ SELF_CHECK_PROMPT = """List every preference and constraint the traveler stated 
 For each one, decide whether the latest assistant reply below meets it concretely. Mark met=false if it is ignored, contradicted, or covered only generically.
 
 Then list price_contradictions: places in the latest reply where the same price (a fare, a nightly rate, a ticket) is quoted with values more than 15% apart and the reply doesn't say why they differ. Example: "opening quotes Madrid fares of $475-820 per person, Option 1 budgets $1,000-1,450 per person, no reason given". Compare like with like (per person vs per group, one city vs another). Empty list if none.
+
+Then list over_budget: each option in the latest reply whose estimated total's high end is above a numeric budget the traveler gave, unless the reply states the overage and a concrete change that brings it under. Example: "Option 1 high end $5,060 vs $5,000 budget, no fix given". Empty list if none or if the traveler gave no numeric budget.
 
 <conversation>
 {conversation}
@@ -261,9 +267,10 @@ class TravelAgent:
 
     # ---- model calls ---------------------------------------------------
     def _create(self, messages: list[dict], **kwargs):
-        return self.client.beta.messages.create(
+        # Streamed: the SDK refuses non-streaming calls with this large a max_tokens.
+        with self.client.beta.messages.stream(
             model=self.model,
-            max_tokens=16000,
+            max_tokens=PLAN_MAX_TOKENS,
             thinking={"type": "adaptive"},
             # Opus 5.5 defaults to "medium"; pin "high" to keep Opus 5's planning depth.
             output_config={"effort": "high"},
@@ -271,7 +278,8 @@ class TravelAgent:
             extra_body={"fallbacks": "default"},
             messages=messages,
             **kwargs,
-        )
+        ) as stream:
+            return stream.get_final_message()
 
     def _generate(self, messages: list[dict]) -> tuple[str, list, list[dict], dict]:
         """Run one assistant turn, resuming pause_turn. Returns (text, content, tool_calls, usage)."""
@@ -279,6 +287,7 @@ class TravelAgent:
         working = list(messages)
         content, calls = [], []
         usage = {"input_tokens": 0, "output_tokens": 0}
+        cut_off = False
         for _ in range(MAX_PAUSE_CONTINUATIONS + 1):
             resp = self._create(working, system=system_prompt(), tools=tools)
             if resp.stop_reason == "refusal":
@@ -289,9 +298,14 @@ class TravelAgent:
             usage["output_tokens"] += resp.usage.output_tokens
             usage["model"] = resp.model  # reflects a fallback model if one served the turn
             if resp.stop_reason != "pause_turn":
+                cut_off = resp.stop_reason == "max_tokens"
                 break
             working.append({"role": "assistant", "content": resp.content})
-        return _final_text(content), content, calls, usage
+        text = _final_text(content)
+        if cut_off:
+            self._trace("cut_off", output_tokens=usage["output_tokens"])
+            text += CUT_OFF_NOTE
+        return text, content, calls, usage
 
     def _conversation(self) -> str:
         return "\n\n".join(
@@ -322,7 +336,7 @@ class TravelAgent:
         prefs = result["preferences"]
         met = sum(p["met"] for p in prefs)
         return {"preferences": prefs, "coverage": met / len(prefs) if prefs else 1.0,
-                "price_contradictions": result["price_contradictions"]}
+                "price_contradictions": result["price_contradictions"], "over_budget": result["over_budget"]}
 
     # ---- public API ----------------------------------------------------
     def send(self, user_message: str) -> str:
@@ -369,6 +383,10 @@ class TravelAgent:
                 fixes.append("make these prices consistent: " + "; ".join(check["price_contradictions"])
                              + ". Use the searched figure in both places, or say in the same line why they differ, "
                                "and recompute any total that changes")
+            if check["over_budget"]:
+                fixes.append("bring these options within the budget at the high end: " + "; ".join(check["over_budget"])
+                             + ". Trim a line item and recompute the total, or say plainly how much it is over and the "
+                               "concrete change that brings it under")
             if fixes:
                 revise = self.messages + [
                     {"role": "assistant", "content": content},

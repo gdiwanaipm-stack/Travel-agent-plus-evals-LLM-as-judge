@@ -59,3 +59,23 @@ def test_essential_asked_at_most_twice(tmp_path):
     first, second, third = (agent.send(m) for m in ("Plan Chicago", "not sure", "still not sure"))
     assert "How many people" in first and "How many people" in second
     assert third.startswith("Here is a plan")
+
+
+
+def test_cut_off_plan_gets_a_note(tmp_path):
+    from types import SimpleNamespace
+    from travel_agent import CUT_OFF_NOTE, TravelAgent
+    agent = TravelAgent(trace_dir=tmp_path, self_check=False, web_search=False)
+    block = SimpleNamespace(type="text", text="## Option 1 \u2014 Top pick: Bangkok\n## Option 2: Chiang")
+    agent._create = lambda messages, **kw: SimpleNamespace(
+        stop_reason="max_tokens", content=[block], model="claude-opus-5-5",
+        usage=SimpleNamespace(input_tokens=10, output_tokens=64000))
+    text, *_ = agent._generate([{"role": "user", "content": "plan"}])
+    assert text.endswith(CUT_OFF_NOTE)
+    assert '"cut_off"' in agent.trace_path.read_text(encoding="utf-8")
+
+
+def test_partner_plus_we_counts_as_two_in_prompt():
+    from travel_agent import ESSENTIALS_PROMPT
+    assert "My wife uses a wheelchair. We want 5 days" in ESSENTIALS_PROMPT
+    assert "our 2-year-old" in ESSENTIALS_PROMPT  # children with no adult count stay unknown

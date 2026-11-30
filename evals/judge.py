@@ -26,7 +26,7 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-JUDGE_MODEL = os.environ.get("TRAVEL_EVAL_JUDGE_MODEL", "claude-opus-5")
+JUDGE_MODEL = os.environ.get("TRAVEL_EVAL_JUDGE_MODEL", "claude-sonnet-5-5")  # Opus 5 until 2026-11-30; Sonnet 5.5 was stricter and ~70% cheaper on a 6-transcript comparison
 
 JUDGE_SCHEMA = {
     "type": "object",

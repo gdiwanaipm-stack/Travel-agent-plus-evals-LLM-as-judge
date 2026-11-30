@@ -142,3 +142,56 @@ def test_is_clarifying():
     assert is_clarifying("Happy to help! 1. How many days will your trip be? 2. Which city will you be flying in from?")
     assert not is_clarifying(GOOD_PLAN + "\nWant me to swap a day?")
     assert not is_clarifying("Option 1 is best for October.")
+
+
+def test_decide_dates_inaccurate_fails():
+    plan = {"three_options": True, "day_by_day": True}
+    d = decide(plan, {**GOOD_JUDGE, "dates_accurate": False,
+                      "date_issues": ["World Cup from June 11 presented as during a 2027 trip"]})
+    assert not d["passed"] and "dates_inaccurate" in d["fail_reasons"]
+    assert decide(plan, GOOD_JUDGE)["passed"]  # older verdicts without the field still pass
+
+
+def test_judge_prompt_formats_with_today():
+    from judge import JUDGE_PROMPT
+    out = JUDGE_PROMPT.format(preferences="- x", transcript="t", today="Monday, November 30, 2026")
+    assert "today is Monday, November 30, 2026" in out
+
+
+def _sample(**over):
+    base = {"off_target_content": False, "dates_accurate": True, "task_completed": True,
+            "detailed_plan_with_options": True, "tone_friendly_professional": True, "followup_answered": True,
+            "followup_in_opening_lines": True, "generic_answer": False, "price_grounding": 2, "relevance_score": 5,
+            "assumptions": [], "date_issues": [], "followup_reason": "ok",
+            "preferences": [{"preference": "a", "evidence": "e", "score": 2}, {"preference": "b", "evidence": "e", "score": 2}]}
+    return {**base, **over}
+
+
+def test_combine_verdicts_majority_overrides_one_flipped_sample():
+    from judge import combine_verdicts
+    flipped = _sample(followup_in_opening_lines=False, followup_reason="second paragraph")
+    out = combine_verdicts([_sample(), flipped, _sample()], 2)
+    assert out["followup_in_opening_lines"] is True
+    assert out["followup_reason"] == "ok"  # reasons come from a sample on the majority side
+    assert out["_votes"]["followup_in_opening_lines"] == [True, False, True]
+
+
+def test_combine_verdicts_median_scores_and_list_fields_follow_majority():
+    from judge import combine_verdicts
+    bad = {"assumption": "$7,000 budget", "material": True, "labeled": False}
+    s1 = _sample(price_grounding=0, assumptions=[bad],
+                 preferences=[{"preference": "a", "evidence": "x", "score": 0}, {"preference": "b", "evidence": "e", "score": 1}])
+    s2 = _sample(dates_accurate=False, date_issues=["World Cup in 2027"])
+    s3 = _sample(dates_accurate=False, date_issues=["World Cup in 2027"], price_grounding=1)
+    out = combine_verdicts([s1, s2, s3], 2)
+    assert out["price_grounding"] == 1
+    assert [p["score"] for p in out["preferences"]] == [2, 2]
+    assert out["assumptions"] == []  # 2 of 3 found no unlabeled assumption
+    assert out["dates_accurate"] is False and out["date_issues"] == ["World Cup in 2027"]
+
+
+def test_combine_verdicts_missing_preference_counts_as_zero():
+    from judge import combine_verdicts
+    short = _sample(preferences=[{"preference": "a", "evidence": "e", "score": 2}])
+    out = combine_verdicts([short, short, _sample()], 2)
+    assert out["preferences"][1]["score"] == 0 and "_warning" in out

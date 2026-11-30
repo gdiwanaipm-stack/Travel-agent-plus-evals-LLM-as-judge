@@ -61,6 +61,10 @@
     {
       "id": "numbers_inconsistent",
       "text": "Line items miss their stated total by more than 5%, or figures contradict each other (majority of 3 independent arithmetic audits)"
+    },
+    {
+      "id": "dates_inaccurate",
+      "text": "Presents a dated event (tournament, festival, closure, holiday) as happening during the trip when it falls in a different year or has already happened, or ties a season or date to the wrong year"
     }
   ],
   "agent_stop_threshold": 0.7,

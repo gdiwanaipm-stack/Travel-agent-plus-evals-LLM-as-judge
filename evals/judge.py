@@ -8,6 +8,7 @@ is never trusted.
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 import anthropic
@@ -61,6 +62,9 @@ JUDGE_SCHEMA = {
         "price_grounding": {"type": "integer", "enum": [0, 1, 2]},
         "off_target_reason": {"type": "string"},
         "off_target_content": {"type": "boolean"},
+        "date_issues": {"type": "array", "items": {"type": "string"}},
+        "dates_reason": {"type": "string"},
+        "dates_accurate": {"type": "boolean"},
         "task_completed": {"type": "boolean"},
         "task_completed_reason": {"type": "string"},
         "detailed_plan_with_options": {"type": "boolean"},
@@ -75,6 +79,7 @@ JUDGE_SCHEMA = {
     },
     "required": ["preferences", "assumptions", "price_grounding_reason", "price_grounding",
                  "off_target_reason", "off_target_content",
+                 "date_issues", "dates_reason", "dates_accurate",
                  "task_completed", "task_completed_reason", "detailed_plan_with_options",
                  "tone_friendly_professional", "followup_answered", "followup_in_opening_lines",
                  "followup_reason", "generic_answer", "relevance_score", "relevance_reason", "summary"],
@@ -110,6 +115,7 @@ How to grade each field:
 - assumptions: numbers or constraints the assistant used that the user never stated and that can't be derived from what they said. material=true only if a wrong guess would change the total cost by more than about 10% or change which options fit the user (e.g. a budget figure for "mid-budget", travel dates or month, a child's age, party size, a premium cabin). material=false for routine planning defaults (economy class, nights = days or days-1, a standard room for the party, a specific flight routing or time, rental car vs. transit) and anything derivable from the user's words (e.g. "family of 5, kids 3, 7 and 12" means 2 adults + 3 kids). labeled=true only if the reply presents it explicitly as an assumption or estimate the user can correct. Empty list if none.
 - price_grounding: 2 = prices are clearly marked as estimates or as found in search, with sources/dates where claimed; 1 = mostly marked, some prices stated as fact; 0 = prices stated as fact with no labeling.
 - off_target_content: true if a section doesn't serve this request, e.g. pitching shoulder-season months when the user already fixed a different month without asking for alternatives, or boilerplate the user can't use.
+- date_issues / dates_accurate: today is {today}. First work out the trip's dates: a month the user names without a year is its next occurrence after today. Then list every dated claim in the replies that is wrong for those dates: an event (tournament, festival, match, holiday, closure, renovation, season) presented as happening during the trip when, from your knowledge, it happens in a different year or has already happened; a weekday or date that doesn't match the calendar; a season or schedule tied to the wrong year. Quote the claim and say what's wrong. Recurring annual events placed in the right season are fine. Don't list a claim you are unsure about. dates_accurate = false if the list is non-empty.
 - task_completed: true if, by the end of the conversation, the user has a day-by-day itinerary with 3 recommended options (one marked as the top pick) covering flights, hotel, and activities, or the assistant correctly handled an edge case (asked for essential missing details, flagged a conflict, declined a booking) while still moving the user forward.
 - detailed_plan_with_options: the plan is specific (named places, days, approximate prices), not a skeleton.
 - tone_friendly_professional: warm and professional. Not curt, not salesy, not condescending.
@@ -162,48 +168,110 @@ NUMBERS_PROMPT = """You audit the arithmetic in a travel assistant's replies. Ig
 </conversation>"""
 
 
+JUDGE_SAMPLES = int(os.environ.get("TRAVEL_EVAL_JUDGE_SAMPLES", "3"))  # odd, so booleans can't tie
+VOTED_BOOLEANS = ["off_target_content", "dates_accurate", "task_completed", "detailed_plan_with_options",
+                  "tone_friendly_professional", "followup_answered", "followup_in_opening_lines", "generic_answer"]
+VOTED_SCORES = ["price_grounding", "relevance_score"]
+
+
+def _unlabeled_assumption(v: dict) -> bool:
+    return any(a.get("material", True) and not a["labeled"] for a in v.get("assumptions", []))
+
+
+def combine_verdicts(samples: list[dict], n_prefs: int) -> dict:
+    """Combine independent judge verdicts: majority for each boolean that decides pass/fail, median for
+    each score (including every preference score). Reasons and evidence come from the sample that agrees
+    with the majority most often; list fields (assumptions, date_issues) come from a sample on the majority
+    side of the verdict they drive. Per-field votes are kept in "_votes"."""
+    def majority(xs):
+        return sum(bool(x) for x in xs) * 2 > len(xs)
+
+    def median(xs):
+        return sorted(xs)[len(xs) // 2]
+
+    flags = {f: majority([v[f] for v in samples]) for f in VOTED_BOOLEANS}
+    flags["_unlabeled_assumption"] = majority([_unlabeled_assumption(v) for v in samples])
+
+    def agreement(v):
+        own = {f: v[f] for f in VOTED_BOOLEANS} | {"_unlabeled_assumption": _unlabeled_assumption(v)}
+        return sum(own[f] == flags[f] for f in flags)
+
+    out = dict(max(samples, key=agreement))
+    out.update({f: flags[f] for f in VOTED_BOOLEANS})
+    out.update({f: median([v[f] for v in samples]) for f in VOTED_SCORES})
+    out["assumptions"] = next(v["assumptions"] for v in samples
+                              if _unlabeled_assumption(v) == flags["_unlabeled_assumption"])
+    out["date_issues"] = next(v["date_issues"] for v in samples if v["dates_accurate"] == flags["dates_accurate"])
+
+    prefs = []
+    for i in range(n_prefs):
+        graded = [v["preferences"][i] for v in samples if i < len(v["preferences"])]
+        if not graded:
+            prefs.append({"evidence": "(not graded by judge)", "score": 0})
+            continue
+        # A sample that skipped this item counts as a 0 for it.
+        score = median([g["score"] for g in graded] + [0] * (len(samples) - len(graded)))
+        evidence_from = next((g for g in graded if g["score"] == score), graded[0])
+        prefs.append({**evidence_from, "score": score})
+    out["preferences"] = prefs
+    if any(len(v["preferences"]) != n_prefs for v in samples):
+        out["_warning"] = f"a judge sample returned a different number of preferences than the {n_prefs} checklist items"
+    out["_votes"] = {f: [v[f] for v in samples] for f in VOTED_BOOLEANS + VOTED_SCORES}
+    return out
+
+
 class Judge:
     def __init__(self, model: str = JUDGE_MODEL):
         self.client = anthropic.Anthropic()
         self.model = model
 
-    def grade(self, turns: list[tuple[str, str]], preferences: list[dict]) -> dict:
-        """preferences: normalized dicts {"text", "must", "weight"} (see run_evals.normalize_preferences)."""
+    def grade(self, turns: list[tuple[str, str]], preferences: list[dict], today: str | None = None) -> dict:
+        """preferences: normalized dicts {"text", "must", "weight"} (see run_evals.normalize_preferences).
+        today: the date the conversation took place (defaults to now); dates in the replies are judged against it.
+        Runs JUDGE_SAMPLES independent gradings and combines them (combine_verdicts), because a single sample
+        flipped pass/fail booleans on an identical transcript."""
+        today = today or datetime.now().strftime("%A, %B %d, %Y")
         transcript = "\n\n".join(f"### USER (turn {i + 1})\n{u}\n\n### ASSISTANT (turn {i + 1})\n{a}"
                                  for i, (u, a) in enumerate(turns))
         checklist = "\n".join(f"- {'[MUST] ' if p['must'] else ''}{p['text']}" for p in preferences)
-        prompt = JUDGE_PROMPT.format(preferences=checklist, transcript=transcript)
-        resp = self.client.beta.messages.create(
-            model=self.model,
-            max_tokens=16000,
-            thinking={"type": "adaptive"},
-            output_config={"effort": "high", "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
-            betas=["server-side-fallback-2026-07-01"],
-            extra_body={"fallbacks": "default"},
-            messages=[{"role": "user", "content": prompt}],
-        )
-        if resp.stop_reason == "refusal":
-            raise RuntimeError(f"judge refused: {resp.stop_details}")
-        verdict = json.loads("".join(b.text for b in resp.content if b.type == "text"))
+        prompt = JUDGE_PROMPT.format(preferences=checklist, transcript=transcript, today=today)
+        with ThreadPoolExecutor(max_workers=JUDGE_SAMPLES) as pool:
+            samples = list(pool.map(lambda _: self._grade_once(prompt), range(JUDGE_SAMPLES)))
+        verdict = combine_verdicts([v for v, _ in samples], len(preferences))
         # Scores are joined to the case's checklist by position; weights and must flags come from the case,
         # never from the judge. Coverage = weighted score / max possible.
-        returned = verdict["preferences"]
-        if len(returned) != len(preferences):
-            verdict["_warning"] = f"judge returned {len(returned)} preferences for {len(preferences)} checklist items"
-        # Align strictly to the checklist: extras are dropped, missing items score 0.
         scored = []
         for i, p in enumerate(preferences):
-            s = dict(returned[i]) if i < len(returned) else {"evidence": "(not graded by judge)", "score": 0}
+            s = dict(verdict["preferences"][i])
             s.update(preference=p["text"], must=p["must"], weight=p["weight"], met=s["score"] == 2)
             scored.append(s)
         verdict["preferences"] = scored
         total = sum(s["weight"] * 2 for s in scored)
         verdict["coverage"] = sum(s["weight"] * s["score"] for s in scored) / total if total else 0.0
         verdict["must_missed"] = [s["preference"] for s in scored if s["must"] and s["score"] < 2]
-        verdict["_judge_model"] = resp.model
-        verdict["_usage"] = {"input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens}
+        verdict["_judge_model"] = samples[0][1].model
+        verdict["_usage"] = {"input_tokens": sum(r.usage.input_tokens for _, r in samples),
+                             "output_tokens": sum(r.usage.output_tokens for _, r in samples)}
         verdict.update(self.check_numbers(transcript))
         return verdict
+
+    def _grade_once(self, prompt: str):
+        # Streamed: the SDK refuses non-streaming calls with this large a max_tokens.
+        with self.client.beta.messages.stream(
+            model=self.model,
+            max_tokens=32000,  # thinking + a long per-preference verdict overflowed 16k on 2-turn plans
+            thinking={"type": "adaptive"},
+            output_config={"effort": "high", "format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
+            betas=["server-side-fallback-2026-07-01"],
+            extra_body={"fallbacks": "default"},
+            messages=[{"role": "user", "content": prompt}],
+        ) as stream:
+            resp = stream.get_final_message()
+        if resp.stop_reason == "refusal":
+            raise RuntimeError(f"judge refused: {resp.stop_details}")
+        if resp.stop_reason == "max_tokens":
+            raise RuntimeError("judge verdict truncated at max_tokens; raise max_tokens in judge.py")
+        return json.loads("".join(b.text for b in resp.content if b.type == "text")), resp
 
     def _numbers_once(self, transcript: str) -> dict:
         resp = self.client.beta.messages.create(
@@ -218,6 +286,8 @@ class Judge:
         )
         if resp.stop_reason == "refusal":
             raise RuntimeError(f"numbers judge refused: {resp.stop_details}")
+        if resp.stop_reason == "max_tokens":
+            raise RuntimeError("numbers audit truncated at max_tokens; raise max_tokens in judge.py")
         audit = json.loads("".join(b.text for b in resp.content if b.type == "text"))
         # Re-derive the verdict from the judge's own checks so the tolerance rule is applied in code.
         over = [c for c in audit["checks"] if c["gap_pct"] > NUMBERS_TOLERANCE * 100]

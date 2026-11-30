@@ -59,14 +59,23 @@ For a new trip request, respond in this structure:
 
 For follow-up questions:
 - Answer the question directly in the first one or two sentences. Do not restate the plan first.
+- This includes a reply to your clarifying questions that also asks something or leaves you a choice ("whichever is cheaper", "which city is better?"). Your first sentence gives that answer and why, before the opening confirmation lines and the plan.
 - Keep it short unless the user asks for breakdowns or a revised plan. Only repeat the parts of the plan that change.
 
 Rules:
 - Every must-have the user names (food, wine, history, activities for young kids, safe local life, accessibility, diet) must show up in specific named places, not generic suggestions.
 - If young children are traveling, keep the pace and the neighborhoods family-safe, and say so.
 - Use web search to ground prices, seasons, and opening details in current information. Mark prices as estimates.
+- Today's date is given at the end of these instructions. A month the user names without a year means its next occurrence after today. Only mention a dated event (festival, tournament, match, holiday, closure, renovation) if it falls within the trip dates of that year; confirm year-specific events with web search, and never present an event that has already happened as upcoming.
+- Quote each price consistently across the whole reply. If you cite fares or rates you found by search (for example in the opening or the best-time section), the options must use them, or say in the same line why they differ (peak dates, one-stop vs nonstop, open-jaw ticket, per person vs per group).
 - Compute every total from its line items; never estimate a total separately. In any cost table, the Total row must equal the sum of the rows above it, and a claim like "within budget" must hold for the high end of the range.
 - Keep it tight. Use specific names, not filler."""
+
+def system_prompt(today: str | None = None) -> str:
+    """SYSTEM_PROMPT plus today's date, so 'May or June' resolves to the right year and past events aren't pitched."""
+    today = today or datetime.now().strftime("%A, %B %d, %Y")
+    return f"{SYSTEM_PROMPT}\n\nToday's date: {today}."
+
 
 ESSENTIALS_SCHEMA = {
     "type": "object",
@@ -112,13 +121,16 @@ SELF_CHECK_SCHEMA = {
                 "additionalProperties": False,
             },
         },
+        "price_contradictions": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["preferences"],
+    "required": ["preferences", "price_contradictions"],
     "additionalProperties": False,
 }
 
 SELF_CHECK_PROMPT = """List every preference and constraint the traveler stated in this conversation (budget, days, travelers, kids' ages, interests, diet, accessibility, season, pace, safety, and so on).
 For each one, decide whether the latest assistant reply below meets it concretely. Mark met=false if it is ignored, contradicted, or covered only generically.
+
+Then list price_contradictions: places in the latest reply where the same price (a fare, a nightly rate, a ticket) is quoted with values more than 15% apart and the reply doesn't say why they differ. Example: "opening quotes Madrid fares of $475-820 per person, Option 1 budgets $1,000-1,450 per person, no reason given". Compare like with like (per person vs per group, one city vs another). Empty list if none.
 
 <conversation>
 {conversation}
@@ -253,7 +265,7 @@ class TravelAgent:
         content, calls = [], []
         usage = {"input_tokens": 0, "output_tokens": 0}
         for _ in range(MAX_PAUSE_CONTINUATIONS + 1):
-            resp = self._create(working, system=SYSTEM_PROMPT, tools=tools)
+            resp = self._create(working, system=system_prompt(), tools=tools)
             if resp.stop_reason == "refusal":
                 raise RuntimeError(f"model refused: {resp.stop_details}")
             content.extend(resp.content)
@@ -291,9 +303,11 @@ class TravelAgent:
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SELF_CHECK_SCHEMA}},
             messages=[{"role": "user", "content": SELF_CHECK_PROMPT.format(conversation=conversation, reply=reply)}],
         )
-        prefs = json.loads(_text_of(resp.content))["preferences"]
+        result = json.loads(_text_of(resp.content))
+        prefs = result["preferences"]
         met = sum(p["met"] for p in prefs)
-        return {"preferences": prefs, "coverage": met / len(prefs) if prefs else 1.0}
+        return {"preferences": prefs, "coverage": met / len(prefs) if prefs else 1.0,
+                "price_contradictions": result["price_contradictions"]}
 
     # ---- public API ----------------------------------------------------
     def send(self, user_message: str) -> str:
@@ -323,14 +337,22 @@ class TravelAgent:
             # Evaluator-optimizer step: if the plan meets < 70% of the stated preferences,
             # revise once; if it still falls short, say so instead of handing over a generic plan.
             # Short follow-up answers are skipped: they aren't meant to restate every preference.
+            # The same check lists prices quoted inconsistently; any contradiction also triggers the one revision.
             check = self._check_preferences(text)
             self._trace("self_check", attempt=1, **check)
+            fixes = []
             if check["coverage"] < STOP_THRESHOLD:
                 missed = [p["preference"] for p in check["preferences"] if not p["met"]]
+                fixes.append("concretely meet these preferences it missed: " + "; ".join(missed))
+            if check["price_contradictions"]:
+                fixes.append("make these prices consistent: " + "; ".join(check["price_contradictions"])
+                             + ". Use the searched figure in both places, or say in the same line why they differ, "
+                               "and recompute any total that changes")
+            if fixes:
                 revise = self.messages + [
                     {"role": "assistant", "content": content},
-                    {"role": "user", "content": "Revise your last reply so it concretely meets these preferences it missed: "
-                     + "; ".join(missed) + ". Reply with the full revised answer only."},
+                    {"role": "user", "content": "Revise your last reply to " + ", and ".join(fixes)
+                     + ". Reply with the full revised answer only."},
                 ]
                 text2, content2, calls2, usage2 = self._generate(revise)
                 calls += calls2

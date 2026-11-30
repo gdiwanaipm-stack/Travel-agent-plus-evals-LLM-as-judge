@@ -69,6 +69,8 @@ def decide(plan: dict, judge: dict) -> dict:
         fail.append("prices_ungrounded")
     if not judge.get("numbers_consistent", True):
         fail.append("numbers_inconsistent")
+    if not judge.get("dates_accurate", True):
+        fail.append("dates_inaccurate")
 
     pass_when = {
         "detailed_plan_friendly_tone": judge["detailed_plan_with_options"] and judge["tone_friendly_professional"],
@@ -139,7 +141,8 @@ def regrade_case(case: dict, saved: dict, judge) -> dict:
         turns = [(t["user"], t["assistant"]) for t in saved["turns"]]
         follow = check_followup(turns[-1][1], case.get("followup_expects", "short"))
         record["checks"]["followup_length_ok"] = follow["followup_length_ok"]
-        verdict = judge.grade(turns, normalize_preferences(case["preferences"]))
+        # Judge dates against the day the conversation happened, if the saved record has it.
+        verdict = judge.grade(turns, normalize_preferences(case["preferences"]), today=saved.get("date"))
         record["judge"] = verdict
         record.update(decide(record["checks"], verdict))
     except Exception as e:

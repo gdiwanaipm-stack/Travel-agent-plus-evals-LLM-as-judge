@@ -439,9 +439,12 @@ class TravelAgent:
                     preference_coverage=check["coverage"] if check else None, options=self.last_options)
         return text
 
-    def record_selection(self, choice: int | None) -> None:
-        """Log which option the user picked (1-3) or None if they picked none. Feeds pick/override-rate metrics."""
-        self._trace("selection", choice=choice, top_pick=1, options=self.last_options)
+    def record_selection(self, choice: int | None, reason: str | None = None) -> None:
+        """Log which option the user picked (1-3) or None if they picked none, plus their one-line reason
+        when they passed over the top pick. Feeds the pick-rate, override-rate and override-reason metrics."""
+        picked = self.last_options[choice - 1] if choice and choice <= len(self.last_options) else None
+        self._trace("selection", choice=choice, top_pick=1, options=self.last_options,
+                    picked_option=picked, reason=(reason or "").strip() or None)
 
 
 def main() -> None:
@@ -459,10 +462,13 @@ def main() -> None:
         print(agent.send(msg) + "\n")
         if agent.last_options:
             pick = input("Which option would you pick? [1/2/3, n = none, Enter = undecided]: ").strip().lower()
-            if pick in {"1", "2", "3"}:
-                agent.record_selection(int(pick))
-            elif pick == "n":
-                agent.record_selection(None)
+            if pick == "1":
+                agent.record_selection(1)
+            elif pick in {"2", "3", "n"}:
+                # Passing over the top pick is the signal worth explaining: one line, optional.
+                ask = (f"What made you pick option {pick} over the top pick? (one line, Enter to skip): "
+                       if pick != "n" else "What was missing from all three? (one line, Enter to skip): ")
+                agent.record_selection(None if pick == "n" else int(pick), input(ask).strip())
     print(f"Session saved to {agent.trace_path}")
 
 

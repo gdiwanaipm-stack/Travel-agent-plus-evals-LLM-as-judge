@@ -219,3 +219,23 @@ def test_last_json_takes_final_object():
     text = 'I checked {"draft": 1}. Final:\n{"venues": [{"name": "Can Sol\u00e9", "status": "verified"}]}'
     assert _last_json(text)["venues"][0]["status"] == "verified"
     assert _last_json("no json here") is None
+
+
+
+def test_metrics_override_reasons_grouped_by_theme():
+    sel = lambda c, picked=None, reason=None: {"event": "selection", "choice": c, "top_pick": 1,  # noqa: E731
+                                               "picked_option": picked, "reason": reason}
+    sessions = [[sel(1)],
+                [sel(3, "Option 3: Madrid + Seville", "Cheaper, and we only have $6k")],
+                [sel(2, "Option 2: Barcelona base", "less packing, slower pace for our son")],
+                [sel(None, None, None)]]
+    r = compute(sessions)["override_reasons"]
+    assert r["passed_over_top_pick"] == 3 and r["with_reason"] == 2
+    assert r["themes"]["cost"] == 1 and r["themes"]["pace_or_length"] == 1 and r["themes"]["kids_or_family"] == 1
+    assert r["picked_instead"]["none of the options"] == 1
+    assert r["examples"][0]["picked"] == "Option 3: Madrid + Seville"
+
+
+def test_reason_themes_falls_back_to_other():
+    from metrics import reason_themes
+    assert reason_themes("just a gut feeling") == ["other"]

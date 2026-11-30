@@ -79,3 +79,18 @@ def test_partner_plus_we_counts_as_two_in_prompt():
     from travel_agent import ESSENTIALS_PROMPT
     assert "My wife uses a wheelchair. We want 5 days" in ESSENTIALS_PROMPT
     assert "our 2-year-old" in ESSENTIALS_PROMPT  # children with no adult count stay unknown
+
+
+
+def test_selection_logs_picked_option_and_reason(tmp_path):
+    import json
+    from travel_agent import TravelAgent
+    agent = TravelAgent(trace_dir=tmp_path, self_check=False)
+    agent.last_options = ["Option 1 \u2014 Top pick: Madrid + Barcelona", "Option 2: Barcelona base", "Option 3: Madrid + Seville"]
+    agent.record_selection(3, "  Cheaper and we only have a week  ")
+    event = json.loads(agent.trace_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert event["picked_option"] == "Option 3: Madrid + Seville"
+    assert event["reason"] == "Cheaper and we only have a week"
+    agent.record_selection(1)
+    event = json.loads(agent.trace_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert event["reason"] is None

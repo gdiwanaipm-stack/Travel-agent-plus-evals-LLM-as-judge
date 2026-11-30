@@ -206,10 +206,10 @@ Every agent turn appends events to `traces/<session_id>.jsonl`, one JSON object 
 | `total_check` / `total_check_skipped` | A total didn't match its parts, or couldn't be checked (€, per-person) | mismatches, fixed_in_code, lines |
 | `cut_off` | The plan hit its output limit | output_tokens |
 | `output` | The reply is sent | text, tool calls (searches and result URLs), token usage, model that served it, options |
-| `selection` | The user says which option they'd pick | choice (1–3 or none), top_pick |
+| `selection` | The user says which option they'd pick | choice (1–3 or none), top_pick, picked_option, and a one-line reason when the top pick was passed over |
 
 How the traces were used in this project:
-- **Online metrics.** `python evals/metrics.py traces/` reports task completion, pick rate, top-pick acceptance, override rate, mean self-check coverage, 70% stops and searches per turn. The Spain trip's "Option 1" choice was logged as a `selection` event.
+- **Online metrics.** `python evals/metrics.py traces/` reports task completion, pick rate, top-pick acceptance, override rate, mean self-check coverage, 70% stops and searches per turn. It also groups the reasons travelers give for passing over the top pick by theme (cost, dates or season, pace, kids, place, food or wine, activities); a dominant theme shows what to fix in the top-pick logic. The Spain trip's "Option 1" choice was logged as a `selection` event.
 - **Cost.** Token usage on `output` events gave the agent cost of each run ($0.73 per case in the baseline, $1.30 in the re-run).
 - **Finding failures.** Failure mode 14 came from reading `self_check` events: the helper model listed gaps the plan had already explained, and each one triggered a revision. A missing `cut_off` event was how mode 10 went unnoticed.
 - **Confirming fixes.** After the fixes, the traces showed 0 `cut_off` events, 0 `clarification_exhausted` events, and 1 `total_check_skipped` line across 22 cases.
@@ -267,7 +267,7 @@ export ANTHROPIC_API_KEY=your-key       # or `ant auth login`
 python agent/travel_agent.py
 ```
 
-After each plan it asks which option you'd pick. That answer feeds the pick-rate and override-rate metrics. Traces go to `traces/<session>.jsonl`.
+After each plan it asks which option you'd pick. If you choose anything other than the top pick (or none), it asks for a one-line reason, which you can skip. These answers feed the pick-rate, override-rate and override-reason metrics. Traces go to `traces/<session>.jsonl`.
 
 ## Run the evals
 

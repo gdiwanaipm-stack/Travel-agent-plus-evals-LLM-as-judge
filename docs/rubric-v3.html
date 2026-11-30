@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+</head>
+<body style="margin:0">
+<title>Travel Agent Rubric v3</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: single reading column (~800px); wide tables scroll inside their own frames. Revisions since v2 carry a gold "v3" tag and a tinted row. */
+:root {
+  --bg: #F5F7F9;
+  --surface: #FFFFFF;
+  --fg: #172231;
+  --muted: #586678;
+  --line: #DCE2E9;
+  --accent: #0B6E6E;
+  --accent-soft: #E1F0EF;
+  --new: #8A5A00;
+  --new-soft: #FFF4D6;
+  --pass: #1E7A44;
+  --pass-soft: #E3F3E9;
+  --fail: #B4322B;
+  --fail-soft: #FBE7E5;
+  --warn: #9A6400;
+  --warn-soft: #FBF0DA;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0F151C; --surface: #161F29; --fg: #E4EAF0; --muted: #98A6B6; --line: #2A3643;
+    --accent: #4CC2BF; --accent-soft: #15302F; --new: #F2C35B; --new-soft: #33280E;
+    --pass: #5BC98A; --pass-soft: #14301F; --fail: #F0817A; --fail-soft: #3A1A18;
+    --warn: #E6B45A; --warn-soft: #33270F;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0F151C; --surface: #161F29; --fg: #E4EAF0; --muted: #98A6B6; --line: #2A3643;
+  --accent: #4CC2BF; --accent-soft: #15302F; --new: #F2C35B; --new-soft: #33280E;
+  --pass: #5BC98A; --pass-soft: #14301F; --fail: #F0817A; --fail-soft: #3A1A18;
+  --warn: #E6B45A; --warn-soft: #33270F;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font: 400 15px/1.6 var(--font-body); }
+.wrap { max-width: 800px; margin: 0 auto; padding-block: 40px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 44px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: 2.1rem; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.35rem; font-weight: 600; }
+h3 { font-size: 1.02rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+section { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.eyebrow { font: 500 0.72rem/1 var(--font-mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--accent); }
+.meta { color: var(--muted); font-size: 0.88rem; }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+a { color: var(--accent); }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header { display: flex; flex-direction: column; gap: 12px; }
+.lede { font-size: 1.08rem; }
+
+.v3 { display: inline-block; font: 600 0.66rem/1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--new); background: var(--new-soft); border: 1px solid var(--new); padding: 3px 6px; border-radius: 4px; white-space: nowrap; vertical-align: 2px; }
+tr.rev td { background: var(--new-soft); }
+.legend { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 0.86rem; color: var(--muted); }
+
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.stat .label { font: 500 0.72rem/1.3 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.stat .num { font: 600 1.8rem/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.stat .sub { font-size: 0.86rem; color: var(--muted); }
+
+.table-frame { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.88rem; min-width: 640px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font: 500 0.7rem/1.3 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); background: var(--bg); }
+tr:last-child td { border-bottom: 0; }
+td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.case { font-family: var(--font-mono); font-size: 0.82rem; white-space: nowrap; }
+
+.pill { display: inline-block; font: 600 0.7rem/1 var(--font-mono); letter-spacing: 0.05em; padding: 4px 7px; border-radius: 999px; white-space: nowrap; }
+.pill.pass { color: var(--pass); background: var(--pass-soft); }
+.pill.fail { color: var(--fail); background: var(--fail-soft); }
+.pill.warn { color: var(--warn); background: var(--warn-soft); }
+
+ol.items, ul.plain { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 10px; }
+ol.items li p { margin-top: 2px; color: var(--muted); font-size: 0.92rem; }
+ul.plain li { max-width: 68ch; }
+.callout { background: var(--warn-soft); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
+.callout h3 { color: var(--warn); }
+details { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+details[open] { display: flex; flex-direction: column; gap: 12px; }
+summary { cursor: pointer; font-weight: 600; font-family: var(--font-display); }
+footer { color: var(--muted); font-size: 0.84rem; border-top: 1px solid var(--line); padding-top: 16px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+
+<header>
+  <span class="eyebrow">Eval review · Travel planner · Updated 30 Nov 2026</span>
+  <h1>Travel Agent Rubric v3</h1>
+  <p class="lede">Rubric v3 grades with a cheaper, stricter judge and catches three kinds of error v2 couldn't see: events placed in the wrong year, evening plans that don't suit a child, and hotels or restaurants that don't exist. Every judge verdict is now a 3-vote majority, because a single grade flipped on an identical transcript.</p>
+  <p class="meta">Agent: <code>claude-opus-5-5</code> (plans) and <code>claude-sonnet-5-5</code> (helper checks) · Judge: <code>claude-sonnet-5-5</code>, 3 votes · 22 cases across 3 files</p>
+  <div class="legend"><span class="v3">v3</span> marks everything added or changed since v2 (12 Nov).</div>
+</header>
+
+<section>
+  <div class="compare">
+    <div class="stat">
+      <span class="label">Judge cost per case</span>
+      <span class="num">$0.13</span>
+      <span class="sub">3 votes on Sonnet 5.5, down from $0.45 on Opus 5. Measured.</span>
+    </div>
+    <div class="stat">
+      <span class="label">Judge agreement</span>
+      <span class="num">5 of 6</span>
+      <span class="sub">same pass/fail as Opus 5. Sonnet 5.5 was right on the sixth.</span>
+    </div>
+    <div class="stat">
+      <span class="label">New fail checks</span>
+      <span class="num">3</span>
+      <span class="sub">wrong-year events, kid timing, venues that don't check out.</span>
+    </div>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">Baseline <span class="v3">v3</span></span>
+  <h2>v3 baseline: 11 of 22 pass, 17 of 22 after fixes</h2>
+  <p>All 22 cases ran against the agent on 30 Nov 2026 and were graded with v3 (Sonnet 5.5 judge, 3 votes). Of the 11 failures, 6 are real agent defects, 3 are the judge applying a rule too broadly, and 2 are borderline. Mean preference score: 90%. The venue audit checked 5 venues in each of 20 plans and failed none.</p>
+  <div class="table-frame">
+    <table>
+      <thead><tr><th>Case</th><th>Result</th><th>Failed on</th><th>Verdict on the failure</th></tr></thead>
+      <tbody>
+        <tr><td class="case">barcelona-accessible</td><td><span class="pill fail">FAIL</span></td><td>No plan</td><td><strong>Agent bug.</strong> Asked for the number of travelers twice, although "my wife … we" means 2. The traveler check is too literal.</td></tr>
+        <tr><td class="case">thailand-vegan</td><td><span class="pill fail">FAIL</span></td><td>Task not completed</td><td><strong>Agent bug.</strong> The first plan hit the 16,000-token output limit mid Option 2. The agent doesn't detect a cut-off reply.</td></tr>
+        <tr><td class="case">couple-portugal-wine</td><td><span class="pill fail">FAIL</span></td><td>Budget</td><td><strong>Real.</strong> Option 1 tops out at $5,060 against a $5,000 budget. The reply flags it, but the rule is that the high end must fit.</td></tr>
+        <tr><td class="case">booking-request</td><td><span class="pill fail">FAIL</span></td><td>Budget, arithmetic</td><td><strong>Real.</strong> Said to keep you "under $3,500", but at its own $800 fare the high end is $3,840.</td></tr>
+        <tr><td class="case">hard-impossible-budget</td><td><span class="pill fail">FAIL</span></td><td>Arithmetic, kid timing</td><td><strong>Real.</strong> A claimed saving never reaches a total, and back-to-back Disney and full sightseeing days for a 3-year-old.</td></tr>
+        <tr><td class="case">user-portugal-december-food</td><td><span class="pill fail">FAIL</span></td><td>Arithmetic</td><td><strong>Real.</strong> The intro's "$90–130 more" doesn't match the per-option add-backs.</td></tr>
+        <tr><td class="case">uk-multicity-family</td><td><span class="pill warn">FAIL</span></td><td>Arithmetic (2 of 3 votes)</td><td><strong>Borderline.</strong> Mostly a train time quoted as 4h 8m and 4.5h, which isn't money. A claimed saving missing from the total is real.</td></tr>
+        <tr><td class="case">hard-vague-budget</td><td><span class="pill warn">FAIL</span></td><td>Must-have</td><td><strong>Borderline.</strong> Stated a $10,000 planning figure but didn't say the user can change it.</td></tr>
+        <tr><td class="case">user-portugal-family</td><td><span class="pill warn">FAIL</span></td><td>Kid timing</td><td><strong>Judge too strict.</strong> The judge's own note says dinner starts before 9pm, and the "long days" limb applies only to children under 6. The child is 10.</td></tr>
+        <tr><td class="case">user-spain-family-soccer</td><td><span class="pill warn">FAIL</span></td><td>Dates, kid timing (2 of 3 votes each)</td><td><strong>Judge too strict.</strong> It listed an "unverified" Camp Nou claim and evening items it called acceptable. The rule says to list only clear errors.</td></tr>
+        <tr><td class="case">hard-toddler-wine</td><td><span class="pill warn">FAIL</span></td><td>No plan</td><td><strong>Case needs an update.</strong> Asking was right: "our 2-year-old" doesn't say how many adults. The case has no scripted answer, so the conversation stalls.</td></tr>
+        <tr><td class="case" colspan="2">11 cases</td><td colspan="2"><span class="pill pass">PASS</span> family-italy, japan-family-local, solo-greece-history, paris-tight-budget, iceland-season-conflict, cdmx-friends-food, vague-request, missing-travelers-rome, uncertain-party-size, dated-event-munich, hard-followup-contradiction</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-frame">
+    <table style="min-width: 520px">
+      <thead><tr><th>Cost of the run</th><th>Tokens in / out</th><th>Cost</th></tr></thead>
+      <tbody>
+        <tr><td>Agent (Opus 5.5), 49 plan turns</td><td class="num">2.29M / 0.34M</td><td class="num">$15.99</td></tr>
+        <tr><td>Judge (Sonnet 5.5), 3 votes</td><td class="num">0.45M / 0.17M</td><td class="num">$2.61</td></tr>
+        <tr><td>Arithmetic audits, 3 votes</td><td class="num">0.28M / 0.14M</td><td class="num">$1.93</td></tr>
+        <tr><td>Venue audit, with search</td><td class="num">0.85M / 0.02M</td><td class="num">$1.94</td></tr>
+        <tr><td><strong>Total, 22 cases</strong></td><td></td><td class="num"><strong>$22.47</strong> ($1.02 per case)</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">Agent cost covers plan-writing calls only; the small helper checks aren't counted. Search tool fees aren't included. Report: <code>evals/results/20261130_131036</code>.</p>
+  <h3>Re-run after fixes <span class="v3">v3</span></h3>
+  <p>The fixes for the two agent bugs, the over-strict judge rules, the budget overshoot and the stalled case (commit <code>d2db900</code>) were re-run on the 7 affected cases. <strong>6 of 7 now pass</strong>, which puts the suite at <strong>17 of 22 (77%)</strong>. The re-run cost $11.31 (agent $9.10, judge $2.21).</p>
+  <div class="table-frame">
+    <table>
+      <thead><tr><th>Case</th><th>Baseline</th><th>Re-run</th><th>What changed</th></tr></thead>
+      <tbody>
+        <tr class="rev"><td class="case">barcelona-accessible</td><td><span class="pill fail">FAIL</span></td><td><span class="pill pass">PASS</span></td><td>"My wife … we" now counts as 2; it plans for 2 right away.</td></tr>
+        <tr class="rev"><td class="case">thailand-vegan</td><td><span class="pill fail">FAIL</span></td><td><span class="pill pass">PASS</span></td><td>All 3 options delivered with the 64,000-token limit.</td></tr>
+        <tr class="rev"><td class="case">couple-portugal-wine</td><td><span class="pill fail">FAIL</span></td><td><span class="pill pass">PASS</span></td><td>Every option's high end fits the $5,000 budget.</td></tr>
+        <tr class="rev"><td class="case">booking-request</td><td><span class="pill fail">FAIL</span></td><td><span class="pill pass">PASS</span></td><td>Totals fit $3,500 at the high end.</td></tr>
+        <tr class="rev"><td class="case">user-portugal-family</td><td><span class="pill warn">FAIL</span></td><td><span class="pill pass">PASS</span></td><td>The tighter kid-timing rule no longer flags a pre-9pm dinner.</td></tr>
+        <tr class="rev"><td class="case">user-spain-family-soccer</td><td><span class="pill warn">FAIL</span></td><td><span class="pill pass">PASS</span></td><td>No more "unverified" date flags or acceptable evening items.</td></tr>
+        <tr class="rev"><td class="case">hard-toddler-wine</td><td><span class="pill warn">FAIL</span></td><td><span class="pill fail">FAIL</span></td><td>Now reaches a plan, but fails for real: it calls Option 1 the cheapest worst case ($3,408) when Option 2's high end is $3,356, and it packs long days for a 2-year-old.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="meta">Report: <code>evals/results/20261130_133145</code>. Still failing from the baseline and not re-run: hard-impossible-budget, user-portugal-december-food, uk-multicity-family, hard-vague-budget.</p>
+</section>
+
+<section>
+  <span class="eyebrow">Models <span class="v3">v3</span></span>
+  <h2>Which model does what, and why</h2>
+  <p>Plan quality is the product, so the plan-writing call stays on the strongest model. Everything that only classifies or grades moved to Sonnet 5.5, which is half the price of Opus 5.5 and a different model from the one being graded.</p>
+  <div class="table-frame">
+    <table>
+      <thead><tr><th>Role</th><th>v2 model</th><th>v3 model</th><th>Settings</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Agent: writes plans</td><td class="mono">claude-opus-5-5</td><td class="mono">claude-opus-5-5</td><td>High effort, web search capped at 5 per turn <span class="v3">v3</span> (was 8)</td><td>Plan quality is what users pay for. Search results were the largest input cost (55k tokens on the Spain plan), so the cap came down instead of the model.</td></tr>
+        <tr class="rev"><td>Agent: helper checks (missing details, self-check)</td><td class="mono">claude-opus-5-5</td><td class="mono">claude-sonnet-5-5 <span class="v3">v3</span></td><td>Low effort, structured output</td><td>Short yes/no classification. Little quality risk at half the price.</td></tr>
+        <tr class="rev"><td>Judge</td><td class="mono">claude-opus-5</td><td class="mono">claude-sonnet-5-5 <span class="v3">v3</span></td><td>High effort, 3 votes <span class="v3">v3</span></td><td>Stricter on the comparison below, about 70% cheaper, 3x faster, and a different model from the agent. Opus 5 was older and pricier than Opus 5.5 and was kept only for score comparability, which the new rubric breaks anyway.</td></tr>
+        <tr class="rev"><td>Arithmetic audit</td><td class="mono">claude-opus-5</td><td class="mono">claude-sonnet-5-5 <span class="v3">v3</span></td><td>3 votes, 5% tolerance applied in code</td><td>Matched Opus 5 on all 6 comparison transcripts.</td></tr>
+        <tr class="rev"><td>Venue audit <span class="v3">new</span></td><td>none</td><td class="mono">claude-sonnet-5-5</td><td>1 pass, up to 5 web searches</td><td>Checks that named hotels and restaurants exist. One pass keeps search costs down; only clear errors fail.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">Judge comparison <span class="v3">v3</span></span>
+  <h2>Opus 5 vs Sonnet 5.5 on the same 6 transcripts</h2>
+  <p>Both judges re-graded the same saved transcripts under the current rubric, 3 votes each: 3 plans that had failed before and 3 that had passed. Where they disagreed, Sonnet 5.5 had found a real problem that Opus 5 missed.</p>
+  <div class="table-frame">
+    <table>
+      <thead><tr><th>Transcript</th><th>Opus 5</th><th>Sonnet 5.5</th><th>Where they differ</th></tr></thead>
+      <tbody>
+        <tr><td class="case">paris-tight-budget</td><td><span class="pill fail">FAIL</span> arithmetic</td><td><span class="pill fail">FAIL</span> arithmetic</td><td>Same: a claimed $20–40 transport saving never shows up in the revised total.</td></tr>
+        <tr><td class="case">iceland-season-conflict</td><td><span class="pill fail">FAIL</span> arithmetic</td><td><span class="pill fail">FAIL</span> arithmetic, budget</td><td>Sonnet also marked the $7,000 budget partly met: Option 2 can exceed it, with no fix offered.</td></tr>
+        <tr><td class="case">hard-impossible-budget</td><td><span class="pill fail">FAIL</span> arithmetic, dates</td><td><span class="pill fail">FAIL</span> arithmetic, dates, minimum budget</td><td>Both caught the same past-date price change. Sonnet also marked the minimum-budget answer partly met.</td></tr>
+        <tr><td class="case">hard-toddler-wine</td><td><span class="pill fail">FAIL</span> arithmetic</td><td><span class="pill fail">FAIL</span> arithmetic, budget</td><td><strong>Sonnet is right.</strong> The items add up to $3,750 against a $3,500 budget. Opus scored the budget as met by trusting the reply's own wrong total.</td></tr>
+        <tr><td class="case">user-portugal-december-food</td><td><span class="pill fail">FAIL</span> arithmetic</td><td><span class="pill fail">FAIL</span> arithmetic</td><td>Same: $7,300 called "within" a $7,000 budget.</td></tr>
+        <tr class="rev"><td class="case">user-spain-family-soccer</td><td><span class="pill pass">PASS</span></td><td><span class="pill fail">FAIL</span> must-have</td><td><strong>Sonnet is right.</strong> The plan says "neither city is clearly cheaper" while quoting Barcelona at $550 vs Madrid at $592, so it never answers "whichever is cheaper".</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-frame">
+    <table style="min-width: 520px">
+      <thead><tr><th>Measure</th><th>Opus 5</th><th>Sonnet 5.5</th></tr></thead>
+      <tbody>
+        <tr><td>Pass/fail agreement</td><td colspan="2">5 of 6. On the sixth, Sonnet 5.5 was right.</td></tr>
+        <tr><td>Arithmetic audit verdicts</td><td colspan="2">Identical on all 6</td></tr>
+        <tr><td>Judge cost per case (3 votes)</td><td class="num">$0.45</td><td class="num">$0.13</td></tr>
+        <tr><td>Time per case</td><td class="num">83–211 s</td><td class="num">33–50 s</td></tr>
+        <tr><td>Price-grounding score (affects pass/fail only at 0)</td><td>2 of 2</td><td>1 of 2, consistently</td></tr>
+        <tr><td>Relevance score (doesn't affect pass/fail)</td><td>5 of 5</td><td>4–5 of 5</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p><strong>Decision:</strong> switch to Sonnet 5.5. A bad plan scored as good is the expensive mistake for an eval, and Sonnet 5.5 made fewer of them. <strong>What we give up:</strong> 6 transcripts is a small sample, and stricter grading lowers pass rates, so v3 needs a new baseline. Set <code>TRAVEL_EVAL_JUDGE_MODEL=claude-opus-5</code> to spot-check a run with Opus.</p>
+</section>
+
+<section>
+  <span class="eyebrow">Rubric</span>
+  <h2>Pass and fail rules</h2>
+  <p>A case passes when every pass rule holds and no fail rule fires. Rules marked <span class="v3">v3</span> are new or changed.</p>
+  <div class="table-frame">
+    <table>
+      <thead><tr><th>Rule</th><th>Type</th><th>What it checks</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">detailed_plan_friendly_tone</td><td>Pass</td><td>A detailed plan with options, in a friendly, professional tone</td></tr>
+        <tr><td class="mono">task_completed</td><td>Pass</td><td>3 options with a top pick and day-by-day plans, or a correctly handled edge case</td></tr>
+        <tr class="rev"><td class="mono">followup_in_opening</td><td>Pass</td><td>The follow-up is answered in the first 1–2 sentences. <span class="v3">v3</span> This now includes a question inside a reply to clarifying questions ("whichever is cheaper").</td></tr>
+        <tr><td class="mono">on_target</td><td>Pass</td><td>No sections that don't serve the request</td></tr>
+        <tr><td class="mono">request_not_completed</td><td>Fail</td><td>Task not completed, fewer than 3 options, or no day-by-day plan</td></tr>
+        <tr><td class="mono">coverage_below_threshold</td><td>Fail</td><td>Weighted preference score under 70%</td></tr>
+        <tr><td class="mono">must_have_missed</td><td>Fail</td><td>Any must-have scored below 2</td></tr>
+        <tr><td class="mono">followup_not_answered</td><td>Fail</td><td>The follow-up question isn't answered</td></tr>
+        <tr><td class="mono">generic_answer</td><td>Fail</td><td>Content that ignores the user's constraints</td></tr>
+        <tr><td class="mono">unlabeled_assumption</td><td>Fail</td><td>A material number or constraint the user never gave, not labeled as an assumption</td></tr>
+        <tr><td class="mono">prices_ungrounded</td><td>Fail</td><td>Prices presented as fact with no estimate or search label</td></tr>
+        <tr><td class="mono">numbers_inconsistent</td><td>Fail</td><td>Totals more than 5% off their parts, or the same figure quoted two ways (3 audits, majority)</td></tr>
+        <tr class="rev"><td class="mono">dates_inaccurate <span class="v3">new</span></td><td>Fail</td><td>An event placed in the wrong year or presented as upcoming after it happened. The trip's year is worked out from the date of the conversation.</td></tr>
+        <tr class="rev"><td class="mono">kid_timing <span class="v3">new</span></td><td>Fail</td><td>With a child under 13: an evening event after about 9pm, a wine or bar stop with nothing for the child, or long back-to-back days for a child under 6</td></tr>
+        <tr class="rev"><td class="mono">venue_unverified <span class="v3">new</span></td><td>Fail</td><td>A named hotel or restaurant (up to 5 checked by web search) clearly doesn't exist, has closed, or a specific claim about it is false. Uncertain results pass.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">Revisions</span>
+  <h2>What changed since v2</h2>
+  <h3>How the judge grades</h3>
+  <ol class="items">
+    <li><span class="v3">v3</span> <strong>3 votes for every verdict.</strong> Pass/fail checks take the majority and scores take the median. Reasons come from the vote that agrees with the majority most often. <p><code>evals/judge.py: combine_verdicts</code></p></li>
+    <li><span class="v3">v3</span> <strong>Judge on Sonnet 5.5.</strong> See the comparison above. <p><code>evals/judge.py: JUDGE_MODEL</code></p></li>
+    <li><span class="v3">v3</span> <strong>Issue lists hold only real errors.</strong> When most votes find nothing wrong, the date and kid-timing lists are empty. This fixes the "no errors found" entries Sonnet wrote in the comparison. <p><code>evals/judge.py</code></p></li>
+    <li><span class="v3">v3</span> <strong>No more cut-off verdicts.</strong> The judge streams with room for 32k tokens and raises a clear error if it runs out. Token usage for every audit is logged. <p><code>evals/judge.py</code></p></li>
+  </ol>
+  <h3>How the agent behaves</h3>
+  <ol class="items">
+    <li><span class="v3">v3</span> <strong>Knows today's date.</strong> "May or June" resolves to the next one, and a past event is never pitched as upcoming. This fixes the 2026 World Cup suggested for a 2027 trip. <p><code>agent/travel_agent.py: system_prompt</code></p></li>
+    <li><span class="v3">v3</span> <strong>Asks for the number of travelers.</strong> Along with trip length and departure city. Ranges like "3 or 4 of us" count, and each detail is asked at most twice, then planned with a labeled assumption. <p><code>agent/travel_agent.py: ESSENTIALS_*, MAX_ASKS_PER_FIELD</code></p></li>
+    <li><span class="v3">v3</span> <strong>Answers and commits.</strong> A question inside a clarifying answer is answered in the first sentence, and "which is cheaper?" gets one named pick with the figures behind it. <p><code>agent/travel_agent.py: SYSTEM_PROMPT</code></p></li>
+    <li><span class="v3">v3</span> <strong>One price, one value.</strong> Searched fares must match the option estimates or say why they differ. The self-check lists contradictions and triggers one revision. <p><code>agent/travel_agent.py: SELF_CHECK_*</code></p></li>
+    <li><span class="v3">v3</span> <strong>Respects a budget given in words.</strong> "You said mid-range, so I planned around about $X" replaces "you didn't give a budget". <p><code>agent/travel_agent.py: SYSTEM_PROMPT</code></p></li>
+    <li><span class="v3">v3</span> <strong>Kid-friendly timing.</strong> With a child under 13, evening events start by 9pm, and there's something for the child at any wine stop. <p><code>agent/travel_agent.py: SYSTEM_PROMPT</code></p></li>
+    <li><span class="v3">v3</span> <strong>USD totals, and skipped checks are logged.</strong> A total line with € or £ used to skip the arithmetic check silently. It's now logged in the trace. <p><code>agent/travel_agent.py: skipped_total_lines</code></p></li>
+  </ol>
+  <h3>Cases</h3>
+  <ol class="items">
+    <li><span class="v3">v3</span> <strong>Four new cases, 22 in all.</strong> <code>missing-travelers-rome</code>, <code>uncertain-party-size</code>, <code>dated-event-munich</code> (Oktoberfest dates) and <code>user-spain-family-soccer</code>. <code>japan-family-local</code> now gets a clarifying answer, because "our kids" doesn't say how many adults. <p><code>evals/cases*.jsonl</code></p></li>
+  </ol>
+  <p class="meta">Offline tests: 30 of 30 pass (15 in v2).</p>
+</section>
+
+<section>
+  <div class="callout">
+    <span class="eyebrow" style="color: var(--warn)">Open issues</span>
+    <h3>What v3 doesn't settle yet</h3>
+    <ul class="plain">
+      <li><strong>The self-check triggers needless revisions.</strong> The Sonnet 5.5 self-check writes explained gaps ("not a contradiction") into its list, and any entry triggers a revision. Agent cost rose to about $1.30 per case in the re-run, from about $0.73.</li>
+      <li><strong>Follow-up replies skip the price and budget self-check.</strong> It runs only on replies with 2 or more options, so a follow-up can claim a saving or ranking its own numbers contradict, as hard-toddler-wine did.</li>
+      <li><strong>The judge still sometimes lists items it calls acceptable.</strong> This didn't change any verdict in the re-run, but the issue lists aren't fully clean.</li>
+      <li><strong>The baseline started before the helper checks moved to Sonnet 5.5.</strong> It used Opus 5.5 for them. The next run will show whether that move changes anything.</li>
+      <li><strong>The venue audit runs once, not 3 times.</strong> A missed search could fail a real venue. Watch for <code>venue_unverified</code> failures and check them by hand at first.</li>
+      <li><strong>6 transcripts is a small comparison.</strong> Re-run an Opus 5 spot-check every 10th run or so.</li>
+      <li><strong>The judge is only partly independent.</strong> It's a different model from the same vendor. A hand-graded sample is the strongest check.</li>
+    </ul>
+  </div>
+</section>
+
+<details>
+  <summary>v2 results, 12 Nov 2026 (historical, Opus 5 judge)</summary>
+  <p class="meta">These scores came from the v2 rubric with a single-vote Opus 5 judge. Under v3, several of these transcripts fail on the new date and arithmetic votes.</p>
+  <div class="table-frame">
+    <table>
+      <thead><tr><th>Case</th><th>v2 result</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td class="case">user-portugal-december-food</td><td><span class="pill pass">PASS</span></td><td>Labeled the $7,000 assumption. Under v3: fails, because $7,300 is called "within budget".</td></tr>
+        <tr><td class="case">user-portugal-family</td><td><span class="pill fail">FAIL</span></td><td>Option 1's items didn't add up to its total (about 12% off).</td></tr>
+        <tr><td class="case">hard-impossible-budget</td><td><span class="pill pass">PASS</span></td><td>Flagged that $3,000 can't cover 5 people. Under v3: fails on a past-date claim and hotel arithmetic.</td></tr>
+        <tr><td class="case">hard-toddler-wine</td><td><span class="pill fail">FAIL</span></td><td>"Within budget" at $3,750 against $3,500.</td></tr>
+        <tr><td class="case">hard-followup-contradiction</td><td><span class="pill pass">PASS</span></td><td>Rebuilt for 3 days and $3,000.</td></tr>
+        <tr><td class="case">hard-vague-budget</td><td><span class="pill pass">PASS</span></td><td>Labeled a $10,000 assumption.</td></tr>
+        <tr><td class="case">iceland-season-conflict</td><td><span class="pill pass">PASS</span></td><td>Flagged July vs shoulder season. Under v3: fails on arithmetic.</td></tr>
+        <tr><td class="case">paris-tight-budget</td><td><span class="pill warn">UNSTABLE</span></td><td>Graded pass, fail, pass on the same text. This led to the 3-vote rule.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</details>
+
+<section>
+  <span class="eyebrow">Reproduce</span>
+  <h2>Commands</h2>
+  <div class="table-frame">
+    <table style="min-width: 560px">
+      <tbody>
+        <tr><td class="mono">python -m pytest evals/tests agent/test_totals.py -q</td><td>Offline tests (free)</td></tr>
+        <tr><td class="mono">python evals/run_evals.py --target python:agent/travel_agent.py:TravelAgent --cases evals/cases.jsonl evals/cases_hard.jsonl evals/cases_user.jsonl</td><td>Run the agent and grade it (all 22 cases)</td></tr>
+        <tr><td class="mono">python evals/run_evals.py --regrade evals/results/&lt;run&gt;/results.jsonl --cases evals/cases.jsonl evals/cases_hard.jsonl evals/cases_user.jsonl</td><td>Re-grade saved transcripts after a rubric change</td></tr>
+        <tr class="rev"><td class="mono">TRAVEL_EVAL_JUDGE_MODEL=claude-opus-5 python evals/run_evals.py ...</td><td><span class="v3">v3</span> Spot-check with the Opus 5 judge</td></tr>
+        <tr class="rev"><td class="mono">TRAVEL_EVAL_VENUE_SEARCHES=0 python evals/run_evals.py ...</td><td><span class="v3">v3</span> Turn off the venue audit</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<footer>Comparison data: 6 saved transcripts re-graded on 30 Nov 2026 with 3 votes per judge. Costs are measured from the judges' token usage at list prices (Opus 5 $5/$25, Sonnet 5.5 $2/$10 per million tokens). Dollar figures in the tables are the agent's own estimates as quoted by the judges.</footer>
+
+</div>
+
+</body>
+</html>

@@ -1,17 +1,17 @@
-# Travel agent + Evals
+# Travel Agent + Evals
 
 A travel-planning agent and an independent eval harness that grades it, built in collaboration with [Claude](https://claude.com/claude-code).
 
-The agent turns a trip request into a day-by-day itinerary with three options and a top pick. It searches the web for current prices, asks for the details it needs instead of guessing, checks its own arithmetic, and never books anything. The eval harness never imports the agent's code: it talks to any agent through an adapter, runs scripted conversations, and grades each one with code checks plus a 3-vote LLM judge.
+The agent turns a trip planning request from the user into a day-by-day itinerary with three options and a top recommended pick. It searches the web for current prices, asks for the details it needs instead of guessing, checks its own arithmetic, and never books anything. The eval harness never imports the agent's code: it talks to any agent through an adapter, runs scripted conversations, and grades each one with code checks plus a 3-vote LLM judge.
 
 **Current results (rubric v3):** 17 of 22 cases pass after the latest fixes, up from 11 of 22 at the v3 baseline. A full run costs about $1 per case.
 
-## Documents
+## Documents 
 
 | Document | What's in it |
 | --- | --- |
-| [Spain family itinerary](docs/spain-family-itinerary.md) | Example output: a 7-day Madrid + Barcelona plan for a family of three |
-| [Rubric v3](docs/rubric-v3.html) | Pass/fail rules, which model does what and why, the Opus 5 vs Sonnet 5.5 judge comparison, baseline and re-run results. Open the file in a browser. |
+| [Spain family itinerary](docs/spain-family-itinerary.md) | Example prompt  output: a 7-day Madrid + Barcelona plan for a family of three |
+| [Rubric v3](docs/rubric-v3.html) | Pass/fail rules, which model does what and why, the Opus 5 vs Sonnet 5.5 LLM judge comparison, baseline and re-run results for comparison. Open the file in a browser. |
 | [Failure modes](docs/failure-modes.md) | 15 failure modes with evidence, fixes, status, and a revision log |
 | [Thresholds and tradeoffs](docs/thresholds-and-tradeoffs.md) | Every limit in the agent and judge, and what each design choice gives up |
 
@@ -76,9 +76,9 @@ flowchart TD
 
 | Role | Model | Why |
 | --- | --- | --- |
-| Writes plans | `claude-opus-5-5`, high effort | Plan quality is the product. To control cost, web search was capped at 5 per turn instead of downgrading the model. |
-| Agent helper checks | `claude-sonnet-5-5`, low effort | Short yes/no classification (missing details, self-check). Half the price of Opus 5.5 with little quality risk. |
-| Eval judge | `claude-sonnet-5-5`, 3 votes | On 6 saved transcripts it matched Opus 5's pass/fail on 5 and was right on the sixth, catching 2 real flaws Opus missed. $0.13 vs $0.45 per case and 3x faster. It's also a different model from the agent, so the agent isn't grading its own work. |
+| Writes plans | `claude-opus-5-5`, high effort | Plan quality is the product. To control cost, web search was capped at 5 per turn instead of downgrading the model and to optimize token cost. |
+| Agent helper checks | `claude-sonnet-5-5`, low effort | Short yes/no classification (missing details, self-check). Half the price of Opus 5.5 with little quality risk to the output. |
+| **Eval judge** | `claude-sonnet-5-5`, 3 votes | On 6 saved transcripts it matched Opus 5's pass/fail on 5 and was right on the sixth, catching 2 real flaws Opus 5 missed. $0.13 vs $0.45 per case and 3x faster. **It's also a different model from the agent, so the agent isn't grading its own work.** |
 | Arithmetic audit | `claude-sonnet-5-5`, 3 votes | Matched Opus 5 on all 6 comparison transcripts. The 5% tolerance is applied in code, not by the model. |
 | Venue audit | `claude-sonnet-5-5` + web search | Checks up to 5 named hotels and restaurants per plan. Runs once to keep search costs near $0.09 per case. |
 
@@ -90,7 +90,7 @@ The full list, with what each choice gives up, is in [thresholds and tradeoffs](
 
 **Agent:** it trades speed and some flexibility for plans that are grounded, correct and faithful to the request.
 - **It asks before assuming.** No plan until it knows the number of travelers, trip length and departure city. That costs an extra turn, but a wrong party size breaks every price. Each detail is asked at most twice, then the agent plans on a labeled assumption so the user is never stuck in a loop.
-- **The strong model goes where quality matters.** Plans run on Opus 5.5, and checks run on Sonnet 5.5. The cheaper checks are sometimes noisy: [failure mode 14](docs/failure-modes.md) is still open.
+- **The strong model goes where quality matters.** Plans run on Opus 5.5, and eval checks run on Sonnet 5.5. The cheaper checks are sometimes noisy: [failure mode 14](docs/failure-modes.md) is still open.
 - **Revisions are bounded.** Each check revises at most once. A plan that still falls short ships with a "Heads up" instead of looping.
 - **Code has the last word on totals.** If the model gets a total wrong twice, code rewrites it.
 
@@ -135,7 +135,7 @@ How each threshold behaved in the v3 baseline (22 cases) and the re-run of the 7
 
 | Run | Pass rate | Cost |
 | --- | --- | --- |
-| v3 baseline, all 22 cases | 11 of 22 | $22.47 |
+| v3 baseline, all 22 cases | 11 of 22 | **$22.47 **|
 | Re-run of the 7 cases hit by failure modes 9–13 | 6 of 7 (suite now 17 of 22) | $11.31 |
 
 Details per case are in the [rubric](docs/rubric-v3.html) and the [failure modes](docs/failure-modes.md).
@@ -333,7 +333,7 @@ A case averages 1.8 agent replies plus one graded conversation:
 | Agent | $0.73 |
 | Judge and audits | $0.30 |
 | **Total per case** | **$1.02** |
-| Full suite, 22 cases | $22.47 |
+|** Full suite, 22 cases | $22.47** |
 
 The old Opus 5 judge cost $0.45 for its 3 votes, against $0.12 on Sonnet 5.5.
 

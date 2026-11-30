@@ -11,7 +11,7 @@ The agent turns a trip planning request from the user into a day-by-day itinerar
 | Document | What's in it |
 | --- | --- |
 | [Spain family itinerary](docs/spain-family-itinerary.md) | Example prompt  output: a 7-day Madrid + Barcelona plan for a family of three |
-| [Rubric v3](docs/rubric-v3.html) | Pass/fail rules, which model does what and why, the Opus 5 vs Sonnet 5.5 LLM judge comparison, baseline and re-run results for comparison. Open the file in a browser. |
+| [Rubric v3](docs/rubricV3.md) | Pass/fail rules, which model does what and why, the Opus 5 vs Sonnet 5.5 LLM judge comparison, baseline and re-run results for comparison. |
 | [Failure modes](docs/failure-modes.md) | 15 failure modes with evidence, fixes, status, and a revision log |
 | [Thresholds and tradeoffs](docs/thresholds-and-tradeoffs.md) | Every limit in the agent and judge, and what each design choice gives up |
 
@@ -138,7 +138,7 @@ How each threshold behaved in the v3 baseline (22 cases) and the re-run of the 7
 | v3 baseline, all 22 cases | 11 of 22 | **$22.47 **|
 | Re-run of the 7 cases hit by failure modes 9–13 | 6 of 7 (suite now 17 of 22) | $11.31 |
 
-Details per case are in the [rubric](docs/rubric-v3.html) and the [failure modes](docs/failure-modes.md).
+Details per case are in the [rubric](docs/rubricV3.md) and the [failure modes](docs/failure-modes.md).
 
 ## Retrospective
 
@@ -188,7 +188,7 @@ flowchart LR
     R --> F
     R --> RG["--regrade: re-judge saved<br/>transcripts without the agent"]
     R --> BL["--baseline: compare runs"]
-    R --> RB["docs/rubric-v3.html<br/>baseline and re-run tables"]
+    R --> RB["docs/rubricV3.md<br/>baseline and re-run tables"]
     F --> X["Fixes"] --> H
 ```
 
@@ -231,7 +231,7 @@ The documents in `docs/` were written during the project from the traces and res
 | --- | --- | --- |
 | [Spain family itinerary](docs/spain-family-itinerary.md) | One agent conversation (its trace and the plan it returned) | An example of real output, turned into a readable itinerary |
 | [Failure modes](docs/failure-modes.md) | Transcripts and judge verdicts in `results.jsonl`, `self_check` and `cut_off` trace events, code review | Tracking each defect from evidence to fix to verified status, with a revision log tied to commits |
-| [Rubric v3](docs/rubric-v3.html) | `criteria.json`, the judge comparison re-grades, the baseline and re-run `summary.json` and `results.jsonl` | The reference for how a case is graded, which model does what and why, and what each revision changed |
+| [Rubric v3](docs/rubricV3.md) | `criteria.json`, the judge comparison re-grades, the baseline and re-run `summary.json` and `results.jsonl` | The reference for how a case is graded, which model does what and why, and what each revision changed |
 | [Thresholds and tradeoffs](docs/thresholds-and-tradeoffs.md) | The constants in `travel_agent.py`, `judge.py` and `criteria.json`, plus run results | Seeing every limit in one place, and what each design choice gives up |
 
 ## Repository layout

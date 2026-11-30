@@ -36,7 +36,7 @@ Three earlier issues were fixed and checked on a live Spain run.
 
 ## Revision log
 
-Every change made on 30 Nov 2026, newest first. Details are in [rubric-v3.html](rubric-v3.html).
+Every change made on 30 Nov 2026, newest first. Details are in [rubricV3.md](rubricV3.md).
 
 | Change | Why | Status |
 | --- | --- | --- |

@@ -294,6 +294,49 @@ An HTTP target takes `POST {"session_id", "message"}` and returns `{"reply"}`.
 | `TRAVEL_EVAL_VENUE_SEARCHES` | `5` (0 turns the venue audit off) |
 | `TRAVEL_AGENT_TRACE_DIR` | `./traces` |
 
+## Average token cost per run
+
+Measured from the v3 baseline (22 cases, 39 agent replies) at list prices: Claude Opus 5.5 at $4 / $20 and Claude Sonnet 5.5 at $2 / $10 per million input / output tokens. Input tokens include the web search results the model reads.
+
+### One prompt to the travel agent
+
+One traveler message that gets a plan back (Opus 5.5, high effort):
+
+| | Input tokens | Output tokens | Cost |
+| --- | --- | --- | --- |
+| **Average reply** | 58,700 | 8,800 | **$0.41** |
+| Reply that triggers a revision (re-run average) | 82,500 | 12,000 | $0.57 |
+
+- Each reply ran about 4 web searches. Search fees are billed separately and aren't included above.
+- A clarifying question ("How many people are traveling?") costs almost nothing. Only the small missing-details check runs.
+- The helper checks on Sonnet 5.5 (missing details, self-check) aren't in the traces. They're short, low-effort calls and add a few cents at most.
+
+### One run of the LLM judge
+
+One conversation graded (Sonnet 5.5):
+
+| Check | Input tokens | Output tokens | Cost |
+| --- | --- | --- | --- |
+| Judge, 3 votes | 20,200 | 7,800 | $0.12 |
+| Arithmetic audit, 3 votes | 12,900 | 6,200 | $0.09 |
+| Venue audit, 1 pass with up to 5 searches | 38,700 | 1,100 | $0.09 |
+| **Total per graded conversation** | **71,800** | **15,100** | **$0.30** |
+
+A single judge vote averages about 6,700 input and 2,600 output tokens, or about $0.04.
+
+### One eval case end to end
+
+A case averages 1.8 agent replies plus one graded conversation:
+
+| | Cost |
+| --- | --- |
+| Agent | $0.73 |
+| Judge and audits | $0.30 |
+| **Total per case** | **$1.02** |
+| Full suite, 22 cases | $22.47 |
+
+The old Opus 5 judge cost $0.45 for its 3 votes, against $0.12 on Sonnet 5.5.
+
 ## About this project
 
 Designed and directed by Gayatri Diwan, built in collaboration with Claude in Claude Code. Prices in example plans are model estimates, not quotes.

@@ -111,6 +111,26 @@ The full list, with what each choice gives up, is in [thresholds and tradeoffs](
 | Votes | — | 3 for every verdict |
 | Web search | 5 per turn | 5 per venue audit |
 
+## Key thresholds analysis
+
+How each threshold behaved in the v3 baseline (22 cases) and the re-run of the 7 affected cases. The main finding: the preference-coverage line almost never decides a case. Failures come from the must-have rule and the audits, and most audit failures are claims in the prose, not sums that don't add up.
+
+| Threshold | What the runs showed | Verdict | Next step |
+| --- | --- | --- | --- |
+| Preference coverage, 70% (agent and judge) | Mean coverage was 90% in the baseline and 100% in the re-run. It failed only the 2 cases where the agent produced no plan at all, and those were agent bugs. | Too loose to discriminate on its own; works as a safety floor | Keep as a floor. Treat must-haves and audits as the real signal |
+| Must-have must score 2 of 2 | Decided 3 baseline failures: two real budget overshoots ($5,060 vs $5,000; "under $3,500" that reached $3,840) and one borderline (an assumed budget not marked as changeable). | Strict but right on budgets | Keep. Watch for borderline wording calls |
+| Arithmetic tolerance, 5% (judge) | The most common failure: 5 of 11 baseline failures. Almost all were claims in the prose (a saving that never reaches a total, an intro figure that doesn't match the options), not line items that miss their total. | Catches real errors the agent's checks miss | Keep 5%. Extend the agent's self-check to prose claims and follow-ups ([failure mode 15](docs/failure-modes.md)) |
+| Totals, 2% or $25 (agent, code) | Lines summed correctly in every plan; the code fix-up rarely ran. | Works, but covers only the "Estimated total" lines | Keep; it can't see claims written in sentences |
+| Price contradiction, 15% (agent self-check) | The Sonnet 5.5 self-check listed gaps the plan had already explained, and every entry triggers a revision. Agent cost rose from about $0.73 to $1.30 per case. | Misfires through noisy entries, not the 15% value | Tighten the self-check wording ([failure mode 14](docs/failure-modes.md)) |
+| Over budget (agent self-check) | Added after the baseline; both over-budget cases passed in the re-run. | Works | Keep |
+| Ask each detail at most 2 times | Never reached in 22 cases. The range rule ("3 or 4 of us") let uncertain-party-size plan on the first answer. | Loop guard; untested by real loops | Keep |
+| Kid timing, 9pm (judge) | Baseline: fired in 3 cases, 1 real (long days for a 3-year-old) and 2 false. Re-run after requiring a quoted time: 0 false fails, and it still caught long days for a 2-year-old. | Fixed by requiring evidence | Keep the quoted-time rule |
+| Judge votes, 3 | Split 2 to 1 on at least 3 verdicts in the baseline (arithmetic in uk-multicity-family; dates and kid timing in user-spain-family-soccer). A single vote would have decided those at random. | Earns its 3x cost | Keep |
+| Venue audit, 1 pass, 5 venues | About 100 venues checked across 20 plans, 0 false fails, at about $0.09 per case. | Works; no case for 3 votes yet | Keep one pass; review any `venue_unverified` by hand |
+| Plan output, 16k then 64k tokens | 16k cut 1 of 22 plans off mid-option. At 64k: 0 cut-offs in the re-run. | Fixed | Keep 64k, streamed |
+| Web search, 5 per turn (was 8) | Not compared head to head. Baseline agent cost was about $0.73 per case at 5 searches. | Unmeasured | Compare 5 vs 8 on a few cases if plan quality drops |
+| Judge output, 32k tokens | No truncated verdicts since the change. | Works | Keep |
+
 ## Results
 
 | Run | Pass rate | Cost |

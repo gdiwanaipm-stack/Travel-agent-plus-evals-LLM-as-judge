@@ -10,10 +10,10 @@ The agent turns a trip request into a day-by-day itinerary with three options an
 
 | Document | What's in it |
 | --- | --- |
+| [Spain family itinerary](docs/spain-family-itinerary.md) | Example output: a 7-day Madrid + Barcelona plan for a family of three |
 | [Rubric v3](docs/rubric-v3.html) | Pass/fail rules, which model does what and why, the Opus 5 vs Sonnet 5.5 judge comparison, baseline and re-run results. Open the file in a browser. |
 | [Failure modes](docs/failure-modes.md) | 15 failure modes with evidence, fixes, status, and a revision log |
 | [Thresholds and tradeoffs](docs/thresholds-and-tradeoffs.md) | Every limit in the agent and judge, and what each design choice gives up |
-| [Spain family itinerary](docs/spain-family-itinerary.md) | Example output: a 7-day Madrid + Barcelona plan for a family of three |
 
 ## Architecture
 
@@ -229,10 +229,10 @@ The documents in `docs/` were written during the project from the traces and res
 
 | Document | Built from | Used for |
 | --- | --- | --- |
+| [Spain family itinerary](docs/spain-family-itinerary.md) | One agent conversation (its trace and the plan it returned) | An example of real output, turned into a readable itinerary |
 | [Failure modes](docs/failure-modes.md) | Transcripts and judge verdicts in `results.jsonl`, `self_check` and `cut_off` trace events, code review | Tracking each defect from evidence to fix to verified status, with a revision log tied to commits |
 | [Rubric v3](docs/rubric-v3.html) | `criteria.json`, the judge comparison re-grades, the baseline and re-run `summary.json` and `results.jsonl` | The reference for how a case is graded, which model does what and why, and what each revision changed |
 | [Thresholds and tradeoffs](docs/thresholds-and-tradeoffs.md) | The constants in `travel_agent.py`, `judge.py` and `criteria.json`, plus run results | Seeing every limit in one place, and what each design choice gives up |
-| [Spain family itinerary](docs/spain-family-itinerary.md) | One agent conversation (its trace and the plan it returned) | An example of real output, turned into a readable itinerary |
 
 ## Repository layout
 

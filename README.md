@@ -140,6 +140,41 @@ How each threshold behaved in the v3 baseline (22 cases) and the re-run of the 7
 
 Details per case are in the [rubric](docs/rubric-v3.html) and the [failure modes](docs/failure-modes.md).
 
+## Retrospective
+
+### How failure modes shaped three versions of the rubric
+
+Each rubric version came from reading what the previous one got wrong. Failures were written down with evidence first (a quote from a transcript or a trace event), then turned into a rule, then checked with a targeted re-run.
+
+| Version | What prompted it | What changed | Result |
+| --- | --- | --- | --- |
+| **v1** | The original spec: a plan with 3 options, a follow-up answered, nothing generic | Yes/no per preference, fail below 40%, relevance 1–5, one Opus 5 judge | Every case scored 100% and 5/5. The judge wrote down real problems ("invented a budget the user never gave") that it had no way to score. |
+| **v2** (12 Nov) | Five gaps in v1: problems the judge noticed but couldn't score, the agent's invented budget counted as the user's, a word count overruling the judge, a "best time" section the user didn't ask for, and no arithmetic check | Scores of 0–2 with the evidence written first; must-haves count double and any miss fails; audits for unlabeled assumptions, price labeling and arithmetic; fail line raised to 70%; follow-up length set per case; 4 hard cases | 5–6 of 8 pass, failing on real arithmetic and budget errors. One transcript still flipped between pass and fail across grades. |
+| **v3** (30 Nov) | Failure modes 1–8 from the Spain trip and a code review: price contradictions (1), unstable verdicts (2), no venue check (5), no kid-timing check (7), missing cases (8), plus the 2026 World Cup pitched for a 2027 trip | 3 votes for every verdict (mode 2); new `dates_inaccurate`, `kid_timing` and `venue_unverified` checks (modes 5 and 7 and the World Cup); a required traveler count; 4 new cases (mode 8); judge moved to Sonnet 5.5 after a comparison | Baseline: 11 of 22 pass. |
+| **v3, tightened** | Failure modes 9–13 from the v3 baseline: two agent bugs, the judge over-applying its new kid-timing and date rules (mode 11), budget overshoot, a stalled case | Kid timing needs a quoted start after 9pm; dates must be definitely wrong; over-budget self-check; case fixed | 6 of the 7 affected cases now pass, so the suite is at 17 of 22. |
+
+### What worked well
+
+- **Keeping the eval independent.** The harness reaches the agent only through an adapter, so the rubric could change without touching the agent. `--regrade` re-judged saved transcripts for a few dollars instead of re-running the agent, which made the rubric changes and the judge comparison cheap.
+- **Evidence before fixes.** Every failure mode cites a transcript or trace event. That separated real agent defects from judge mistakes: in the v3 baseline, 6 failures were the agent's fault, 3 the judge's and 2 borderline, and each got a different fix.
+- **Targeted re-runs.** After fixing modes 9–13, only the 7 affected cases were re-run ($11) instead of all 22 (about $22), and 6 of 7 passed.
+- **Voting.** Three votes ended the flip-flopping verdicts. Several verdicts in the baseline split 2 to 1, and a single vote would have decided those at random.
+- **Letting code do the arithmetic.** The agent's totals are checked and, if needed, fixed in code, and the judge's 5% tolerance is applied in code rather than left to the model. Totals now add up in every plan.
+- **Matching the model to the job.** Opus 5.5 writes the plans; Sonnet 5.5 judges and checks. The Sonnet judge was both stricter and about 70% cheaper than the Opus 5 judge it replaced.
+- **Small, specific prompt rules.** Giving the agent today's date fixed the wrong-year events, and requiring a direct pick fixed "neither city is clearly cheaper." Each one-line rule was verified on a live run.
+- **The venue audit.** About 100 hotels and restaurants checked across 20 plans with no false fails.
+
+### What didn't work well
+
+- **Fixes caused regressions.** The rule against assuming the number of travelers was too literal at first: "My wife uses a wheelchair. We want…" got two questions and no plan. Every agent rule needs a test case that should pass, not only one that should fail.
+- **New checks were too strict at first, twice.** v2's first assumption audit failed every case on routine defaults like economy class. v3's kid-timing and date checks failed good plans on items the judge itself called acceptable. A new check needs a calibration pass on known-good transcripts before it counts.
+- **The cheaper helper model is noisy.** The Sonnet 5.5 self-check lists gaps the plan already explains, and each entry triggers a revision. Agent cost rose from about $0.73 to $1.30 per case (failure mode 14, still open).
+- **The preference score stopped discriminating.** Mean coverage sits at 90–100%. The real signal comes from must-haves and audits, so the headline score says little on its own.
+- **Prose claims slip past the arithmetic checks.** The agent checks its "Estimated total" lines, but not savings or rankings stated in sentences, and not follow-up replies at all (failure mode 15). Most remaining arithmetic failures are of this kind.
+- **Silent cut-offs.** Both the judge (at first) and the agent (until mode 10) could hit their output limit without noticing. One crashed a run; the other shipped a half-finished plan.
+- **Runs stopped when the API account ran out of credits,** twice: once on 13 Nov and once on 30 Nov. Cost estimates were also low more than once ($3–4 estimated vs about $6 actual for the judge comparison; $7–8 vs $11 for the re-run).
+- **Small samples.** The judge switch rests on 6 transcripts, the suite has 22 cases, and each case ran once. Pass rates have no error bars yet, and the lower search cap (5 instead of 8) was never measured against plan quality.
+
 ## Artifacts and traces
 
 The project produces three kinds of records, and each feeds the next: the agent writes **traces** as it runs, the harness writes **eval results** for every run, and the **docs** in `docs/` are written from both. Traces and results stay local (they're gitignored, since they hold full conversations); the docs are committed.

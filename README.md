@@ -370,6 +370,9 @@ A case averages 1.8 agent replies plus one graded conversation:
 
 The old Opus 5 judge cost $0.45 for its 3 votes, against $0.12 on Sonnet 5.5.
 
+## Tips
+Like context drift, be mindful of criteria/Eval drift which I noticed the agent do when it added additional failure modes.
+
 ## About this project
 
 Designed and directed by Gayatri Diwan, built in collaboration with Claude in Claude Code. Prices in example plans are model estimates, not quotes.
